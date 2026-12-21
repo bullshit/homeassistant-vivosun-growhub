@@ -37,7 +37,8 @@ _CONTROLLER = (*_INSIDE, *_OUTSIDE, "coreTemp", "rssi")
     pytest.param("vspluga22", "GrowHub controller", "outlet", _PROBE, id="a22-model-beats-controller-name"),
     pytest.param("VSACA08", "GrowHub controller", "air_conditioner", _PROBE, id="c08-model-beats-controller-name"),
     pytest.param(
-        "VSSBS40", "GrowHub controller", "vseed", ("rTemp", *_PROBE, "seed_current_light_intensity"),
+        "VSSBS40", "GrowHub controller", "vseed",
+        ("rTemp", *_PROBE, "seed_current_light_intensity", "seed_current_fan_level", "seed_current_heater_level"),
         id="s40-model-beats-controller-name",
     ),
     ("VSCTL001", "Device", "controller", _CONTROLLER),

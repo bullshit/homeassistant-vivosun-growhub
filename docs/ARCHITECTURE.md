@@ -95,7 +95,7 @@ Exact model `VSSBS40` uses reported `seed` state for Growth Stage, stored stage 
 
 Quick Irrigation requests the native 600-second manual cycle or zero to stop. Its switch reads reported `waterTime`, not command acceptance. Manual irrigation bypasses the manufacturer's automatic water-temperature checks. The integration adds no speculative interlocks or retries.
 
-Stage settings are recipes, not actuator readings. Light Duration is `lgtOnDur` in seconds, distinct from the daily start-time field `lgtOnTime`. Current light intensity reads `seed.lgtLv`, separately from current/stored recipe levels.
+Stage settings are recipes, not actuator readings. Light Duration is `lgtOnDur` in seconds, distinct from the daily start-time field `lgtOnTime`. Current light intensity reads `seed.lgtLv`, separately from current/stored recipe levels. Current fan and heater levels read `seed.dfanLv` and `seed.heaterLv` the same way, from genuine reports only. The device runs the fan on its own while stage settings and `curParams` stay unchanged. The REST point-log `seed.dfan`/`seed.heater` fields are deliberately not used: one-minute samples miss most short fan runs.
 
 Successful S40 point-log polls replace root/dome temperature, humidity, VPD and signal readings. Missing, invalid, sentinel or empty results clear prior values; invalid VPD does not fall back to a computed value. Network failure follows the coordinator error path rather than claiming an empty successful sample.
 

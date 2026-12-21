@@ -16,6 +16,8 @@ from custom_components.vivosun_growhub.select import VivosunSeedStageSelect
 from custom_components.vivosun_growhub.sensor import (
     _VSEED_SENSORS,
     VivosunChannelSensorEntity,
+    VivosunSeedLiveFanSensor,
+    VivosunSeedLiveHeaterSensor,
     VivosunSeedLiveLightSensor,
 )
 from custom_components.vivosun_growhub.shadow import parse_reported_fragment, parse_shadow_document
@@ -110,6 +112,30 @@ def test_vseed_telemetry_entities_use_specific_root_and_dome_channels() -> None:
     assert VivosunSeedLiveLightSensor(coordinator, "device-1").native_value == 0
 
 
+
+def test_seed_fan_and_heater_levels_read_reported_actuator_state() -> None:
+    # Capture 2026-12-21: get/accepted reports dfanLv and heaterLv beside lgtLv; 33 was a device-initiated fan run.
+    coordinator = _coordinator({"lgtLv": 40, "dfanLv": 33, "heaterLv": 0, "curParams": {"lgtLv": 40}})
+    fan = VivosunSeedLiveFanSensor(coordinator, "device-1")
+    heater = VivosunSeedLiveHeaterSensor(coordinator, "device-1")
+    light = VivosunSeedLiveLightSensor(coordinator, "device-1")
+    assert (fan.name, fan.native_value, fan.native_unit_of_measurement) == ("Current Fan Level", 33, "%")
+    assert (heater.name, heater.native_value, heater.native_unit_of_measurement) == ("Current Heater Level", 0, "%")
+    assert fan.unique_id == "vivosun_growhub_device-1_seed_current_fan_level"
+    assert heater.unique_id == "vivosun_growhub_device-1_seed_current_heater_level"
+    assert light.name == "Current Light Intensity"
+    assert light.unique_id == "vivosun_growhub_device-1_seed_current_light_intensity"
+
+
+@pytest.mark.parametrize("value", [None, -1, 101, True, "33", 33.0])
+def test_seed_fan_and_heater_levels_reject_invalid_values(value: object) -> None:
+    coordinator = _coordinator({"dfanLv": value, "heaterLv": value})
+    assert VivosunSeedLiveFanSensor(coordinator, "device-1").native_value is None
+    assert VivosunSeedLiveHeaterSensor(coordinator, "device-1").native_value is None
+    missing = _coordinator({"lgtLv": 40})
+    assert VivosunSeedLiveFanSensor(missing, "device-1").native_value is None
+    assert VivosunSeedLiveHeaterSensor(missing, "device-1").native_value is None
+
 def _real_coordinator(hass: HomeAssistant) -> VivosunCoordinator:
     coordinator = VivosunCoordinator(hass, object(), email="synthetic@example.test", password="unused")  # type: ignore[arg-type]
     coordinator._devices = [
@@ -183,6 +209,39 @@ async def test_real_mqtt_ingress_ignores_desired_ack_and_preserves_partial_repor
     }}}})
     assert (stage.current_option, irrigation.is_on) == ("Seedling", False)
 
+
+
+@pytest.mark.asyncio
+async def test_real_mqtt_ingress_replays_captured_fan_cycle(hass: HomeAssistant) -> None:
+    coordinator = _real_coordinator(hass)
+    fan = VivosunSeedLiveFanSensor(coordinator, "device-1")
+    heater = VivosunSeedLiveHeaterSensor(coordinator, "device-1")
+    light = VivosunSeedLiveLightSensor(coordinator, "device-1")
+    cur_params = {"tTemp": 2500, "tHumi": 8000, "lgtLv": 40}
+    # Capture 2026-12-21, get/accepted (shadow version 707): fan and heater idle, light 40.
+    await _receive_seed(coordinator, "get/accepted", {"state": {"reported": {"seed": {
+        "state": 2, "lgtLv": 40, "dfanLv": 0, "heaterLv": 0, "wtpumpLv": 0, "curParams": cur_params,
+    }}}})
+    assert (fan.native_value, heater.native_value, light.native_value) == (0, 0, 40)
+
+    # Synthetic desired-only acknowledgement: a request must not move the reported level.
+    await _receive_seed(coordinator, "update/accepted", {"state": {"desired": {"seed": {"dfanLv": 50}}}})
+    assert fan.native_value == 0
+
+    # Capture 2026-12-21 14:31:57-14:33:03 UTC: device-initiated run 33 -> 30 -> 0, mirrored into desired.
+    for level in (33, 30, 0):
+        await _receive_seed(coordinator, "update/accepted", {"state": {
+            "reported": {"seed": {"dfanLv": level}}, "desired": {"seed": {"dfanLv": level}},
+        }})
+        assert (fan.native_value, heater.native_value, light.native_value) == (level, 0, 40)
+    assert reported_seed(coordinator, "device-1")["curParams"] == cur_params
+
+    # Synthetic: an active heater level has not been captured; 25 only exercises the update/documents path.
+    await _receive_seed(coordinator, "update/documents", {"current": {"state": {"reported": {
+        "seed": {"heaterLv": 25},
+    }}}})
+    assert (fan.native_value, heater.native_value, light.native_value) == (0, 25, 40)
+    assert reported_seed(coordinator, "device-1")["curParams"] == cur_params
 
 @pytest.mark.asyncio
 async def test_real_mqtt_ingress_desired_only_initial_seed_is_unknown(hass: HomeAssistant) -> None:
