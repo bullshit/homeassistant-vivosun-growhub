@@ -95,6 +95,8 @@ Exact model `VSSBS40` uses reported `seed` state for Growth Stage, stored stage 
 
 Quick Irrigation requests the native 600-second manual cycle or zero to stop. Its switch reads reported `waterTime`, not command acceptance. Manual irrigation bypasses the manufacturer's automatic water-temperature checks. The integration adds no speculative interlocks or retries.
 
+Each stage recipe stores `pumpMode` (1 = Irrigation Mode, 2 = Custom Schedule, as captured from the app), `pumpOnTime` (seconds of device day), `pumpOnDur` (seconds, not settable in the app and read-only here) and `pumpDailyRuns` (1–4 in the app). Mode, start time and runs are edited per stage like the other stored settings. The Irrigation Mode sensor reads `curParams`, which the firmware fills from the active stage. The Water Pump binary sensor reads the reported actuator level `wtpumpLv`; any level above zero means running. Quick Irrigation captures showed `wtpumpLv` 0 → 100 within a second of `quickAct.waterTime` 600, and back to 0 on stop.
+
 Stage settings are recipes, not actuator readings. Light Duration is `lgtOnDur` in seconds, distinct from the daily start-time field `lgtOnTime`. Current light intensity reads `seed.lgtLv`, separately from current/stored recipe levels.
 
 Successful S40 point-log polls replace root/dome temperature, humidity, VPD and signal readings. Missing, invalid, sentinel or empty results clear prior values; invalid VPD does not fall back to a computed value. Network failure follows the coordinator error path rather than claiming an empty successful sample.
