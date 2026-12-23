@@ -2995,7 +2995,123 @@ async def test_coordinator_credential_rotation_hands_over_without_gap(
         await coordinator.async_shutdown()
 
 
-async def test_coordinator_failed_rotation_keeps_current_session(
+def _on_credential_refresh(monkeypatch: MonkeyPatch, aws_auth: _AwsAuthStub, action: Callable[[], None]) -> None:
+    """Run action as the scheduled refresh fetches new credentials, before rotation starts."""
+    fetch_credentials = aws_auth.get_credentials_for_identity
+
+    async def fetch(identity: AwsIdentity) -> AwsCredentials:
+        if aws_auth.calls:
+            action()
+        return await fetch_credentials(identity)
+
+    monkeypatch.setattr(aws_auth, "get_credentials_for_identity", fetch)
+
+
+async def test_coordinator_failed_rotation_keeps_current_session_and_retries(
+    hass: HomeAssistant,
+    monkeypatch: MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("custom_components.vivosun_growhub.coordinator._RECONNECT_BACKOFF_INITIAL", 0.3)
+    monkeypatch.setattr("custom_components.vivosun_growhub.coordinator._RECONNECT_HEALTH_CHECK_SECONDS", 0.05)
+    api = _ApiStub()
+    aws_auth = _AwsAuthStub()
+    _expiring_then_fresh_credentials(aws_auth)
+    _on_credential_refresh(monkeypatch, aws_auth, lambda: setattr(_MqttStub, "connect_failures_remaining", 1))
+    _patch_coordinator_deps(monkeypatch, api, aws_auth)
+
+    coordinator = VivosunCoordinator(hass, object(), email="user@example.com", password="secret")
+    await coordinator.async_start()
+    try:
+        old = _MqttStub.instances[0]
+        await _wait_for_mqtt_instances(expected_count=2)
+        await _wait_until(lambda: _MqttStub.instances[1].connect_calls == 1)
+
+        assert coordinator._mqtt_client is old and old.connected and old.disconnect_calls == 0
+        assert coordinator.is_mqtt_connected is True
+
+        # The credentials are already fresh, so only the stale session keeps the rotation pending.
+        await _wait_for_mqtt_instances(expected_count=3)
+        retry = _MqttStub.instances[2]
+        await _wait_until(lambda: old.disconnect_calls == 1)
+        assert coordinator._mqtt_client is retry and retry.connected
+        assert aws_auth.calls.count("get_credentials_for_identity") == 2
+    finally:
+        await coordinator.async_shutdown()
+
+
+async def test_coordinator_rotation_keeps_session_when_replacement_drops(
+    hass: HomeAssistant,
+    monkeypatch: MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("custom_components.vivosun_growhub.coordinator._RECONNECT_BACKOFF_INITIAL", 0.3)
+    monkeypatch.setattr("custom_components.vivosun_growhub.coordinator._RECONNECT_HEALTH_CHECK_SECONDS", 0.05)
+    api = _ApiStub()
+    aws_auth = _AwsAuthStub()
+    _expiring_then_fresh_credentials(aws_auth)
+    drops = {"remaining": 0}
+    _on_credential_refresh(monkeypatch, aws_auth, lambda: drops.update(remaining=1))
+    _patch_coordinator_deps(monkeypatch, api, aws_auth)
+    subscribe = _MqttStub.subscribe
+
+    async def drop_on_rejection_subscribe(self: _MqttStub, topics: list[tuple[str, int]]) -> None:
+        if drops["remaining"] and any(topic.endswith("/update/rejected") for topic, _ in topics):
+            drops["remaining"] -= 1
+            self.connected = False
+            raise MQTTConnectionError("dropped")
+        await subscribe(self, topics)
+
+    monkeypatch.setattr(_MqttStub, "subscribe", drop_on_rejection_subscribe)
+
+    coordinator = VivosunCoordinator(hass, object(), email="user@example.com", password="secret")
+    await coordinator.async_start()
+    try:
+        old = _MqttStub.instances[0]
+        await _wait_for_mqtt_instances(expected_count=2)
+        await _wait_until(lambda: _MqttStub.instances[1].disconnect_calls == 1)
+
+        assert coordinator._mqtt_client is old and old.connected and old.disconnect_calls == 0
+
+        await _wait_for_mqtt_instances(expected_count=3)
+        await _wait_until(lambda: old.disconnect_calls == 1)
+        assert coordinator._mqtt_client is _MqttStub.instances[2]
+    finally:
+        await coordinator.async_shutdown()
+
+
+async def test_coordinator_rotation_subscribes_untracked_exposed_devices(
+    hass: HomeAssistant,
+    monkeypatch: MonkeyPatch,
+) -> None:
+    api = _ApiStub()
+    aws_auth = _AwsAuthStub()
+    _expiring_then_fresh_credentials(aws_auth)
+    holder: dict[str, VivosunCoordinator] = {}
+
+    def lose_thing_2_subscription() -> None:
+        # What a device subscription racing an earlier swap leaves behind.
+        coordinator = holder["coordinator"]
+        coordinator._subscribed_routes = {
+            route for route in coordinator._subscribed_routes if route.thing != "thing-2"
+        }
+
+    _on_credential_refresh(monkeypatch, aws_auth, lose_thing_2_subscription)
+    _patch_coordinator_deps(monkeypatch, api, aws_auth)
+
+    coordinator = VivosunCoordinator(hass, object(), email="user@example.com", password="secret")
+    holder["coordinator"] = coordinator
+    await coordinator.async_start()
+    try:
+        old = _MqttStub.instances[0]
+        await _wait_until(lambda: old.disconnect_calls == 1)
+        new = _MqttStub.instances[1]
+
+        assert TOPIC_SHADOW_GET_ACCEPTED.format(thing="thing-2") in {t for t, _ in new.subscribed_topics}
+        assert "thing-2" in {route.thing for route in coordinator._subscribed_routes}
+    finally:
+        await coordinator.async_shutdown()
+
+
+async def test_coordinator_rotation_replays_only_unseen_acknowledgements(
     hass: HomeAssistant,
     monkeypatch: MonkeyPatch,
 ) -> None:
@@ -3003,18 +3119,150 @@ async def test_coordinator_failed_rotation_keeps_current_session(
     aws_auth = _AwsAuthStub()
     _expiring_then_fresh_credentials(aws_auth)
     _patch_coordinator_deps(monkeypatch, api, aws_auth)
+    rejected = TOPIC_SHADOW_UPDATE_REJECTED.format(thing="thing-1")
+    accepted = "$aws/things/thing-1/shadow/update/accepted"
+    stale = b'{"clientToken":"stale","version":3,"state":{"desired":{}}}'
+    seen = b'{"clientToken":"seen","version":5,"state":{"desired":{}}}'
+    unseen = b'{"clientToken":"unseen","version":9,"state":{"desired":{}}}'
+    subscribe = _MqttStub.subscribe
+
+    async def acknowledge_early_on_replacement(self: _MqttStub, topics: list[tuple[str, int]]) -> None:
+        await subscribe(self, topics)
+        if self is not _MqttStub.instances[0] and any(topic == rejected for topic, _ in topics):
+            for payload in (stale, seen, unseen):
+                await self.emit(accepted, payload)
+
+    monkeypatch.setattr(_MqttStub, "subscribe", acknowledge_early_on_replacement)
 
     coordinator = VivosunCoordinator(hass, object(), email="user@example.com", password="secret")
+    handled: list[tuple[bytes, bool]] = []
+    handle_publish = coordinator._handle_mqtt_publish
+
+    async def record(topic: str, payload: bytes, qos: int) -> None:
+        if topic == accepted:
+            handled.append((payload, coordinator._mqtt_client is _MqttStub.instances[-1]))
+        await handle_publish(topic, payload, qos)
+
+    monkeypatch.setattr(coordinator, "_handle_mqtt_publish", record)
     await coordinator.async_start()
     try:
         old = _MqttStub.instances[0]
-        _MqttStub.connect_failures_remaining = 1
-        await _wait_for_mqtt_instances(expected_count=2)
-        await _wait_until(lambda: _MqttStub.instances[1].connect_calls == 1)
-        await asyncio.sleep(0.1)
+        # The old session has already handled version 5 for this thing.
+        await old.emit("$aws/things/thing-1/shadow/get/accepted", b'{"version":5,"state":{"reported":{}}}')
+        await _wait_until(lambda: old.disconnect_calls == 1)
 
-        assert coordinator._mqtt_client is old and old.connected and old.disconnect_calls == 0
-        assert coordinator.is_mqtt_connected is True
+        # Only the acknowledgement newer than everything handled is replayed.
+        assert handled == [(unseen, True)]
+    finally:
+        await coordinator.async_shutdown()
+
+
+async def test_coordinator_rotation_settles_choice_whose_version_was_already_seen(
+    hass: HomeAssistant,
+    monkeypatch: MonkeyPatch,
+) -> None:
+    api = _ApiStub()
+    aws_auth = _AwsAuthStub()
+    _expiring_then_fresh_credentials(aws_auth)
+    _patch_coordinator_deps(monkeypatch, api, aws_auth)
+    rejected = TOPIC_SHADOW_UPDATE_REJECTED.format(thing="thing-1")
+    accepted = "$aws/things/thing-1/shadow/update/accepted"
+    # The acknowledgement for version 5 reaches only the replacement, while the
+    # old session already saw version 5 in a full document.
+    ack = b'{"clientToken":"choice","version":5,"state":{"desired":{"light":{"manu":{"lv":40}}}}}'
+    subscribe = _MqttStub.subscribe
+
+    async def acknowledge_early_on_replacement(self: _MqttStub, topics: list[tuple[str, int]]) -> None:
+        await subscribe(self, topics)
+        if self is not _MqttStub.instances[0] and any(topic == rejected for topic, _ in topics):
+            await self.emit(accepted, ack)
+
+    monkeypatch.setattr(_MqttStub, "subscribe", acknowledge_early_on_replacement)
+
+    coordinator = VivosunCoordinator(hass, object(), email="user@example.com", password="secret")
+    merged: list[str] = []
+    handle_publish = coordinator._handle_mqtt_publish
+
+    async def record(topic: str, payload: bytes, qos: int) -> None:
+        if topic == accepted:
+            merged.append(topic)
+        await handle_publish(topic, payload, qos)
+
+    monkeypatch.setattr(coordinator, "_handle_mqtt_publish", record)
+    await coordinator.async_start()
+    try:
+        coordinator._stage_manual_choice("device-1", "light", 40, 40, "choice")
+        old = _MqttStub.instances[0]
+        await old.emit("$aws/things/thing-1/shadow/get/accepted", b'{"version":5,"state":{"reported":{}}}')
+        assert coordinator._shadow_versions.get("thing-1") == 5
+        await _wait_until(lambda: old.disconnect_calls == 1)
+
+        # The choice is settled by its token, and the older document is never merged.
+        assert "choice" not in coordinator._pending_manual_choices
+        assert merged == []
+    finally:
+        await coordinator.async_shutdown()
+
+
+async def test_coordinator_rotation_forgets_routes_the_replacement_does_not_hold(
+    hass: HomeAssistant,
+    monkeypatch: MonkeyPatch,
+) -> None:
+    api = _ApiStub()
+    aws_auth = _AwsAuthStub()
+    _expiring_then_fresh_credentials(aws_auth)
+    holder: dict[str, VivosunCoordinator] = {}
+    stale = MqttRoute("thing-old", "topic/old")
+    # A route a device used before moving; if it returns, it must subscribe again.
+    _on_credential_refresh(monkeypatch, aws_auth, lambda: holder["coordinator"]._subscribed_routes.add(stale))
+    _patch_coordinator_deps(monkeypatch, api, aws_auth)
+
+    coordinator = VivosunCoordinator(hass, object(), email="user@example.com", password="secret")
+    holder["coordinator"] = coordinator
+    await coordinator.async_start()
+    try:
+        old = _MqttStub.instances[0]
+        await _wait_until(lambda: old.disconnect_calls == 1)
+
+        assert stale not in coordinator._subscribed_routes
+        assert {route.thing for route in coordinator._subscribed_routes} == {"thing-1", "thing-2"}
+    finally:
+        await coordinator.async_shutdown()
+
+
+async def test_coordinator_rotation_keeps_rejections_seen_before_swap(
+    hass: HomeAssistant,
+    monkeypatch: MonkeyPatch,
+) -> None:
+    api = _ApiStub()
+    aws_auth = _AwsAuthStub()
+    _expiring_then_fresh_credentials(aws_auth)
+    _patch_coordinator_deps(monkeypatch, api, aws_auth)
+    rejected = TOPIC_SHADOW_UPDATE_REJECTED.format(thing="thing-1")
+    subscribe = _MqttStub.subscribe
+
+    async def reject_early_on_replacement(self: _MqttStub, topics: list[tuple[str, int]]) -> None:
+        await subscribe(self, topics)
+        if self is not _MqttStub.instances[0] and any(topic == rejected for topic, _ in topics):
+            await self.emit(rejected, b'{"clientToken":"early","code":400}')
+
+    monkeypatch.setattr(_MqttStub, "subscribe", reject_early_on_replacement)
+
+    coordinator = VivosunCoordinator(hass, object(), email="user@example.com", password="secret")
+    handled: list[tuple[str, bool]] = []
+    handle_publish = coordinator._handle_mqtt_publish
+
+    async def record(topic: str, payload: bytes, qos: int) -> None:
+        handled.append((topic, coordinator._mqtt_client is _MqttStub.instances[-1]))
+        await handle_publish(topic, payload, qos)
+
+    monkeypatch.setattr(coordinator, "_handle_mqtt_publish", record)
+    await coordinator.async_start()
+    try:
+        old = _MqttStub.instances[0]
+        await _wait_until(lambda: old.disconnect_calls == 1)
+
+        assert (rejected, True) in handled
     finally:
         await coordinator.async_shutdown()
 
