@@ -12,6 +12,7 @@ SETTING_LIMITS: dict[str, tuple[int, int, int]] = {
     "tHumi": (100, 9900, 100),
     "lgtLv": (25, 100, 1),
     "lgtOnDur": (0, 86400, 1),
+    "lgtOnTime": (0, 86399, 1),
     "lgtEn": (0, 1, 1),
     "pumpEn": (0, 1, 1),
     "pumpMode": (1, 2, 1),
