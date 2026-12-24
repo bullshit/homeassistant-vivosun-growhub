@@ -1,4 +1,4 @@
-"""Native device-wallclock start times (A22 Cycle, X42 AI light, VSeed irrigation)."""
+"""Native device-wallclock start times (A22 Cycle, X42 AI light, VSeed stage light and irrigation)."""
 
 from __future__ import annotations
 
@@ -28,9 +28,11 @@ if TYPE_CHECKING:
 
     from .models import RuntimeData
 
+_SEED_STARTS = {"lgtOnTime": "Light Start", "pumpOnTime": "Irrigation Start"}
+
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback) -> None:
-    """Create native start times for A22 ports, X42 AI light and VSeed irrigation stages."""
+    """Create native start times for A22 ports, X42 AI light and VSeed stage light and irrigation."""
     runtime = cast("RuntimeData", hass.data[DOMAIN][entry.entry_id])
     if runtime.coordinator is None:
         return
@@ -39,7 +41,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
         [VivosunA22CycleStart(coordinator, device.device_id, port) for port in A22_PORTS]
         if device.model_token == MODEL_A22 else
         [VivosunX42LightStart(coordinator, device.device_id)] if is_x42(device) else
-        [VivosunSeedIrrigationStart(coordinator, device.device_id, phase) for phase in (1, 2, 3)]
+        [VivosunSeedStageStart(coordinator, device.device_id, phase, key)
+         for phase in (1, 2, 3) for key in _SEED_STARTS]
         if device.device_type == "vseed" else []
     ))
 
@@ -112,20 +115,21 @@ class VivosunA22CycleStart(CoordinatorEntity[VivosunCoordinator], TimeEntity):  
         )
 
 
-class VivosunSeedIrrigationStart(CoordinatorEntity[VivosunCoordinator], TimeEntity):  # type: ignore[misc]
-    """A VSeed stage recipe's first irrigation time (pumpOnTime, seconds of device day)."""
+class VivosunSeedStageStart(CoordinatorEntity[VivosunCoordinator], TimeEntity):  # type: ignore[misc]
+    """A VSeed stage recipe's daily start time (seconds of device day), not a live actuator state."""
 
     _attr_has_entity_name = True
     _attr_icon = "mdi:clock-outline"
 
-    def __init__(self, coordinator: VivosunCoordinator, device_id: str, phase: int) -> None:
+    def __init__(self, coordinator: VivosunCoordinator, device_id: str, phase: int, key: str) -> None:
         super().__init__(coordinator)
-        if phase not in (1, 2, 3):
-            raise ValueError("Unsupported VSeed stage")
+        if phase not in (1, 2, 3) or key not in _SEED_STARTS:
+            raise ValueError("Unsupported VSeed stage start time")
         self._device_id = device_id
         self._phase = phase
-        self._attr_name = f"{STAGES[phase]} Irrigation Start"
-        self._attr_unique_id = f"vivosun_growhub_{device_id}_seed_stage{phase}_pumpOnTime"
+        self._key = key
+        self._attr_name = f"{STAGES[phase]} {_SEED_STARTS[key]}"
+        self._attr_unique_id = f"vivosun_growhub_{device_id}_seed_stage{phase}_{key}"
 
     @property
     def device_info(self) -> DeviceInfo:
@@ -138,12 +142,13 @@ class VivosunSeedIrrigationStart(CoordinatorEntity[VivosunCoordinator], TimeEnti
     @property
     def native_value(self) -> time | None:
         stored = reported_seed(self.coordinator, self._device_id).get(f"stage{self._phase}")
-        raw = stored.get("pumpOnTime") if isinstance(stored, dict) else None
+        raw = stored.get(self._key) if isinstance(stored, dict) else None
         return a22_offset_to_time(raw) if type(raw) is int and 0 <= raw < 86400 else None
 
     async def async_set_value(self, value: time) -> None:
+        """Publish the stored start time; the reported echo owns the UI state."""
         await self.coordinator.async_publish_shadow_update(
-            command((f"stage{self._phase}", "pumpOnTime"), a22_time_to_offset(value)),
+            command((f"stage{self._phase}", self._key), a22_time_to_offset(value)),
             device_id=self._device_id,
             qos=1,
         )

@@ -29,7 +29,7 @@ from custom_components.vivosun_growhub.sensor import (
 )
 from custom_components.vivosun_growhub.shadow import parse_reported_fragment, parse_shadow_document
 from custom_components.vivosun_growhub.switch import VivosunSeedIrrigationSwitch, VivosunSeedStageSwitch
-from custom_components.vivosun_growhub.time import VivosunSeedIrrigationStart
+from custom_components.vivosun_growhub.time import VivosunSeedStageStart
 from custom_components.vivosun_growhub.vseed import command, parse_point_log, reported_seed, stage_name
 
 
@@ -340,6 +340,8 @@ async def test_real_api_coordinator_poll_invalidates_only_vseed_readings(hass: H
     (("stage1", "lgtOnDur"), 85380, {"stage1": {"lgtOnDur": 85380}}),
     (("stage2", "pumpDailyRuns"), 3, {"stage2": {"pumpDailyRuns": 3}}),
     (("stage3", "pumpOnTime"), 19800, {"stage3": {"pumpOnTime": 19800}}),
+    (("stage1", "lgtOnTime"), 59820, {"stage1": {"lgtOnTime": 59820}}),
+    (("stage3", "lgtOnTime"), 0, {"stage3": {"lgtOnTime": 0}}),
 ])
 def test_command_matches_single_field_seed_shadow(
     path: tuple[str, ...], value: int, expected: dict[str, object]
@@ -351,7 +353,7 @@ def test_command_matches_single_field_seed_shadow(
     (("state",), 4), (("state",), True), (("quickAct", "waterTime"), 30),
     (("stage1", "lgtLv"), 24), (("stage1", "lgtLv"), 101),
     (("stage5", "pumpMode"), 1), (("stage2", "pumpMode"), 3),
-    (("stage1", "lgtOnDur"), 86401), (("stage1", "lgtOnTime"), 21600),
+    (("stage1", "lgtOnDur"), 86401), (("stage1", "lgtOnTime"), 86400), (("stage1", "lgtOnTime"), -1),
     (("stage1", "pumpDailyRuns"), 0), (("stage1", "pumpDailyRuns"), 5), (("stage1", "pumpOnTime"), 86400),
     (("stage1", "pumpOnDur"), 600),
 ])
@@ -510,8 +512,9 @@ def test_water_pump_reports_heater_circulation_separately(
 @pytest.mark.asyncio
 async def test_irrigation_schedule_entities_write_only_their_stage() -> None:
     coordinator = _coordinator(_CAPTURED_SEED)
-    start = VivosunSeedIrrigationStart(coordinator, "device-1", 1)
+    start = VivosunSeedStageStart(coordinator, "device-1", 1, "pumpOnTime")
     assert start.name == "Germination Irrigation Start"
+    assert start.unique_id == "vivosun_growhub_device-1_seed_stage1_pumpOnTime"
     assert start.native_value == dt_time(8, 0)
     await start.async_set_value(dt_time(6, 15))
     runs = VivosunSeedSettingNumber(coordinator, "device-1", 2, "pumpDailyRuns")
@@ -543,3 +546,28 @@ def test_low_water_binary_sensor_reads_reported_lack_water(seed: dict[str, objec
     entity = VivosunSeedLowWaterBinarySensor(_coordinator(seed), "device-1")
     assert entity.is_on is expected
     assert entity.extra_state_attributes == {"water_warning_code": seed.get("lackWater")}
+
+
+@pytest.mark.asyncio
+async def test_stage_light_start_reads_stored_recipe_and_writes_seconds_of_device_day() -> None:
+    # Captured 2026-12-24: the app wrote desired seed.stage2.lgtOnTime 18000 -> 19800 -> 18000 (05:00/05:30),
+    # one field per update; the active stage's reported stage2 and curParams followed within 0.5 s.
+    coordinator = _coordinator({
+        "state": 2, "curParams": {"lgtOnTime": 18000},
+        "stage1": {"lgtOnTime": 59820}, "stage2": {"lgtOnTime": 18000}, "stage3": {"lgtOnTime": 86400},
+    })
+    germination = VivosunSeedStageStart(coordinator, "device-1", 1, "lgtOnTime")
+    assert germination.name == "Germination Light Start"
+    assert germination.unique_id == "vivosun_growhub_device-1_seed_stage1_lgtOnTime"
+    assert germination.native_value == dt_time(16, 37)
+    assert VivosunSeedStageStart(coordinator, "device-1", 2, "lgtOnTime").native_value == dt_time(5, 0)
+    assert VivosunSeedStageStart(coordinator, "device-1", 3, "lgtOnTime").native_value is None
+    await germination.async_set_value(dt_time(6, 15))
+    coordinator.async_publish_shadow_update.assert_awaited_once_with(
+        {"state": {"desired": {"seed": {"stage1": {"lgtOnTime": 22500}}}}}, device_id="device-1", qos=1
+    )
+    assert germination.native_value == dt_time(16, 37)
+    with pytest.raises(ValueError):
+        VivosunSeedStageStart(coordinator, "device-1", 0, "lgtOnTime")
+    with pytest.raises(ValueError):
+        VivosunSeedStageStart(coordinator, "device-1", 1, "lgtOnDur")
