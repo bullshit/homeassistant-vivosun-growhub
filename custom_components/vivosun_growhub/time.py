@@ -119,6 +119,7 @@ class VivosunSeedStageStart(CoordinatorEntity[VivosunCoordinator], TimeEntity): 
     """A VSeed stage recipe's daily start time (seconds of device day), not a live actuator state."""
 
     _attr_has_entity_name = True
+    _attr_entity_category = EntityCategory.CONFIG
     _attr_icon = "mdi:clock-outline"
 
     def __init__(self, coordinator: VivosunCoordinator, device_id: str, phase: int, key: str) -> None:
