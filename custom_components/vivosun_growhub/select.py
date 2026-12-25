@@ -24,7 +24,13 @@ from .controls import (
 from .coordinator import VivosunCoordinator
 from .devices import MODEL_A22, MODEL_E25
 from .discovery import watch_devices
-from .entity_helpers import build_device_info, is_entity_available, shadow_slice
+from .entity_helpers import (
+    build_device_info,
+    is_entity_available,
+    seed_stage_device_info,
+    seed_stage_parent_id,
+    shadow_slice,
+)
 from .ports import A22_PORTS
 from .shadow import build_light_mode_payload, build_light_spectrum_payload
 from .vseed import PUMP_MODES, STAGES, command, pump_mode_name, reported_seed, stage_name
@@ -33,7 +39,7 @@ from .x42 import AI_POLICY, is_x42
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
     from homeassistant.core import HomeAssistant
-    from homeassistant.helpers.device_registry import DeviceInfo
+    from homeassistant.helpers.device_registry import ChildDeviceInfo, DeviceInfo
     from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
     from .models import DeviceInfo as VivosunDeviceInfo
@@ -78,9 +84,11 @@ async def async_setup_entry(
         if device.device_type == "curing_box":
             return [VivosunCureModeSelect(coordinator, device.device_id)]
         if device.device_type == "vseed":
+            parent = seed_stage_parent_id(hass, entry, coordinator, device.device_id)
             return [
                 VivosunSeedStageSelect(coordinator, device.device_id),
-                *(VivosunSeedIrrigationModeSelect(coordinator, device.device_id, phase) for phase in (1, 2, 3)),
+                *(VivosunSeedIrrigationModeSelect(coordinator, device.device_id, phase, parent_device_id=parent)
+                  for phase in (1, 2, 3)),
             ]
         result: list[SelectEntity] = []
         if is_x42(device):
@@ -288,19 +296,25 @@ class VivosunSeedIrrigationModeSelect(CoordinatorEntity[VivosunCoordinator], Sel
     _attr_entity_category = EntityCategory.CONFIG
     _attr_icon = "mdi:sprinkler-variant"
 
-    def __init__(self, coordinator: VivosunCoordinator, device_id: str, phase: int) -> None:
+    def __init__(
+        self, coordinator: VivosunCoordinator, device_id: str, phase: int, *, parent_device_id: str | None = None,
+    ) -> None:
         super().__init__(coordinator)
         if phase not in (1, 2, 3):
             raise ValueError("Unsupported VSeed stage")
+        self._parent_device_id = parent_device_id
         self._device_id = device_id
         self._phase = phase
         self._attr_options = list(PUMP_MODES.values())
-        self._attr_name = f"{STAGES[phase]} Irrigation Mode"
+        self._attr_name = "Irrigation Mode"
         self._attr_unique_id = f"vivosun_growhub_{device_id}_seed_stage{phase}_pumpMode"
 
     @property
-    def device_info(self) -> DeviceInfo:
-        return build_device_info(self.coordinator, self._device_id)
+    def device_info(self) -> DeviceInfo | ChildDeviceInfo:
+        """The stage's child device once the VSeed is registered; the VSeed itself otherwise."""
+        if self._parent_device_id is None:
+            return build_device_info(self.coordinator, self._device_id)
+        return seed_stage_device_info(self._parent_device_id, self._device_id, self._phase)
 
     @property
     def available(self) -> bool:

@@ -8,10 +8,10 @@ from typing import TYPE_CHECKING, cast
 
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
-from homeassistant.helpers.entity_platform import EntityPlatform
+from homeassistant.helpers.entity_platform import EntityPlatform, current_platform
 from pytest_homeassistant.common import MockConfigEntry
 
-from custom_components.vivosun_growhub import number, switch
+from custom_components.vivosun_growhub import number, select, switch, time
 from custom_components.vivosun_growhub.const import DOMAIN
 from custom_components.vivosun_growhub.coordinator import VivosunCoordinator
 from custom_components.vivosun_growhub.models import DeviceInfo, MqttRoute, RuntimeData
@@ -29,7 +29,7 @@ async def _setup(hass: HomeAssistant, entry: MockConfigEntry) -> None:
     coordinator._all_devices = [seed]
     coordinator.data = coordinator._build_state_snapshot()
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = RuntimeData(entry_id=entry.entry_id, coordinator=coordinator)
-    for module, domain in ((number, "number"), (switch, "switch")):
+    for module, domain in ((number, "number"), (switch, "switch"), (select, "select"), (time, "time")):
         platform = EntityPlatform(
             hass=hass, logger=logging.getLogger(__name__), domain=domain, platform_name=DOMAIN,
             platform=None, scan_interval=timedelta(minutes=5), entity_namespace=None,
@@ -39,7 +39,11 @@ async def _setup(hass: HomeAssistant, entry: MockConfigEntry) -> None:
         def add_entities(entities: list[Entity], platform: EntityPlatform = platform) -> None:
             hass.async_create_task(platform.async_add_entities(entities))
 
-        await module.async_setup_entry(hass, entry, add_entities)
+        token = current_platform.set(platform)
+        try:
+            await module.async_setup_entry(hass, entry, add_entities)
+        finally:
+            current_platform.reset(token)
     await hass.async_block_till_done()
 
 
@@ -84,6 +88,14 @@ async def test_stage_settings_move_to_child_devices_named_after_the_vseed(hass: 
     light_entry = entities.async_get(light)
     assert light_entry is not None and light_entry.device_id == rooting.id
     assert er.async_get_full_entity_name(hass, light_entry) == "Tango18 VSeed S40 Rooting Light Enabled"
+    for domain, unique_id in (("time", "seed_stage2_lgtOnTime"), ("time", "seed_stage2_pumpOnTime"),
+                              ("select", "seed_stage2_pumpMode")):
+        entity_id = entities.async_get_entity_id(domain, DOMAIN, f"vivosun_growhub_seed-1_{unique_id}")
+        row = entities.async_get(entity_id) if entity_id else None
+        assert row is not None and row.device_id == rooting.id, unique_id
+    stage = entities.async_get_entity_id("select", DOMAIN, "vivosun_growhub_seed-1_seed_stage")
+    stage_row = entities.async_get(stage) if stage else None
+    assert stage_row is not None and stage_row.device_id == parent.id
     # Operated controls stay on the VSeed.
     quick = entities.async_get_entity_id("switch", DOMAIN, "vivosun_growhub_seed-1_seed_quick_irrigation")
     quick_entry = entities.async_get(quick) if quick else None

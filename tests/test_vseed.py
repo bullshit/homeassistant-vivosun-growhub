@@ -460,7 +460,7 @@ async def test_irrigation_mode_select_reads_stage_and_writes_captured_command() 
     coordinator = _coordinator(_CAPTURED_SEED)
     rooting = VivosunSeedIrrigationModeSelect(coordinator, "device-1", 2)
     seedling = VivosunSeedIrrigationModeSelect(coordinator, "device-1", 3)
-    assert rooting.name == "Rooting Irrigation Mode"
+    assert rooting.name == "Irrigation Mode"
     assert rooting.entity_category == "config"
     assert rooting.options == ["Light-Dependent", "Custom Schedule"]
     assert rooting.current_option == "Custom Schedule"
@@ -526,12 +526,12 @@ def test_water_pump_reports_heater_circulation_separately(
 async def test_irrigation_schedule_entities_write_only_their_stage() -> None:
     coordinator = _coordinator(_CAPTURED_SEED)
     start = VivosunSeedStageStart(coordinator, "device-1", 1, "pumpOnTime")
-    assert start.name == "Germination Irrigation Start"
+    assert start.name == "Irrigation Start"
     assert start.unique_id == "vivosun_growhub_device-1_seed_stage1_pumpOnTime"
     assert start.native_value == dt_time(8, 0)
     await start.async_set_value(dt_time(6, 15))
     runs = VivosunSeedSettingNumber(coordinator, "device-1", 2, "pumpDailyRuns")
-    assert (runs.name, runs.native_value) == ("Rooting Irrigation Runs Per Day", 3)
+    assert (runs.name, runs.native_value) == ("Irrigation Runs Per Day", 3)
     assert (runs.native_min_value, runs.native_max_value, runs.native_step) == (1, 4, 1)
     await runs.async_set_native_value(4)
     with pytest.raises(ValueError):
@@ -570,7 +570,7 @@ async def test_stage_light_start_reads_stored_recipe_and_writes_seconds_of_devic
         "stage1": {"lgtOnTime": 59820}, "stage2": {"lgtOnTime": 18000}, "stage3": {"lgtOnTime": 86400},
     })
     germination = VivosunSeedStageStart(coordinator, "device-1", 1, "lgtOnTime")
-    assert germination.name == "Germination Light Start"
+    assert germination.name == "Light Start"
     assert germination.entity_category == "config"
     assert germination.unique_id == "vivosun_growhub_device-1_seed_stage1_lgtOnTime"
     assert germination.native_value == dt_time(16, 37)

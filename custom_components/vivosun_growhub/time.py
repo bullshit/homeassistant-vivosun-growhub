@@ -13,9 +13,9 @@ from .const import DOMAIN
 from .coordinator import VivosunCoordinator
 from .devices import MODEL_A22
 from .discovery import watch_devices
-from .entity_helpers import build_device_info, is_entity_available
+from .entity_helpers import build_device_info, is_entity_available, seed_stage_device_info, seed_stage_parent_id
 from .ports import A22_PORTS
-from .vseed import STAGES, command, reported_seed
+from .vseed import command, reported_seed
 from .x42 import is_x42
 
 if TYPE_CHECKING:
@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 
     from homeassistant.config_entries import ConfigEntry
     from homeassistant.core import HomeAssistant
-    from homeassistant.helpers.device_registry import DeviceInfo
+    from homeassistant.helpers.device_registry import ChildDeviceInfo, DeviceInfo
     from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
     from .models import RuntimeData
@@ -41,7 +41,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
         [VivosunA22CycleStart(coordinator, device.device_id, port) for port in A22_PORTS]
         if device.model_token == MODEL_A22 else
         [VivosunX42LightStart(coordinator, device.device_id)] if is_x42(device) else
-        [VivosunSeedStageStart(coordinator, device.device_id, phase, key)
+        [VivosunSeedStageStart(coordinator, device.device_id, phase, key,
+                               parent_device_id=seed_stage_parent_id(hass, entry, coordinator, device.device_id))
          for phase in (1, 2, 3) for key in _SEED_STARTS]
         if device.device_type == "vseed" else []
     ))
@@ -122,19 +123,26 @@ class VivosunSeedStageStart(CoordinatorEntity[VivosunCoordinator], TimeEntity): 
     _attr_entity_category = EntityCategory.CONFIG
     _attr_icon = "mdi:clock-outline"
 
-    def __init__(self, coordinator: VivosunCoordinator, device_id: str, phase: int, key: str) -> None:
+    def __init__(
+        self, coordinator: VivosunCoordinator, device_id: str, phase: int, key: str,
+        *, parent_device_id: str | None = None,
+    ) -> None:
         super().__init__(coordinator)
+        self._parent_device_id = parent_device_id
         if phase not in (1, 2, 3) or key not in _SEED_STARTS:
             raise ValueError("Unsupported VSeed stage start time")
         self._device_id = device_id
         self._phase = phase
         self._key = key
-        self._attr_name = f"{STAGES[phase]} {_SEED_STARTS[key]}"
+        self._attr_name = _SEED_STARTS[key]
         self._attr_unique_id = f"vivosun_growhub_{device_id}_seed_stage{phase}_{key}"
 
     @property
-    def device_info(self) -> DeviceInfo:
-        return build_device_info(self.coordinator, self._device_id)
+    def device_info(self) -> DeviceInfo | ChildDeviceInfo:
+        """The stage's child device once the VSeed is registered; the VSeed itself otherwise."""
+        if self._parent_device_id is None:
+            return build_device_info(self.coordinator, self._device_id)
+        return seed_stage_device_info(self._parent_device_id, self._device_id, self._phase)
 
     @property
     def available(self) -> bool:
