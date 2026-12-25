@@ -276,23 +276,27 @@ _VSEED_SENSORS: tuple[VivosunSensorDescription, ...] = (
     VivosunSensorDescription(
         key="seed_root_temperature", name="Root Temperature", channel_key="rTemp",
         quantity="temperature", device_class=SensorDeviceClass.TEMPERATURE,
+        suggested_display_precision=1,
     ),
     VivosunSensorDescription(
         key="seed_heater_temperature", name="Heater Temperature", channel_key="hTemp",
         quantity="temperature", device_class=SensorDeviceClass.TEMPERATURE,
+        suggested_display_precision=1,
     ),
     VivosunSensorDescription(
         key="seed_dome_temperature", name="Dome Temperature", channel_key="pTemp",
         quantity="temperature", device_class=SensorDeviceClass.TEMPERATURE,
+        suggested_display_precision=1,
     ),
     VivosunSensorDescription(
         key="seed_dome_humidity", name="Dome Humidity", channel_key="pHumi",
         quantity="humidity", device_class=SensorDeviceClass.HUMIDITY,
-        native_unit_of_measurement=PERCENTAGE,
+        native_unit_of_measurement=PERCENTAGE, suggested_display_precision=1,
     ),
     VivosunSensorDescription(
         key="seed_vpd", name="VPD", channel_key="pVpd",
         quantity="vpd", native_unit_of_measurement="kPa", icon="mdi:leaf",
+        suggested_display_precision=2,
     ),
 )
 
@@ -634,7 +638,7 @@ class VivosunSeedLiveLightSensor(_VivosunSeedLiveLevelSensor):
 
     _seed_key = "lgtLv"
     _unique_suffix = "seed_current_light_intensity"
-    _attr_name = "Current Light Intensity"
+    _attr_name = "Light Intensity"
     _attr_icon = "mdi:brightness-6"
 
 
@@ -643,7 +647,7 @@ class VivosunSeedLiveFanSensor(_VivosunSeedLiveLevelSensor):
 
     _seed_key = "dfanLv"
     _unique_suffix = "seed_current_fan_level"
-    _attr_name = "Current Fan Level"
+    _attr_name = "Fan Level"
     _attr_icon = "mdi:fan"
 
 
