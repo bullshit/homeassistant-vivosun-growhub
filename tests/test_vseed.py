@@ -406,7 +406,7 @@ async def test_stage_setting_reads_stored_recipe_and_writes_only_that_stage() ->
 async def test_stage_light_duration_accepts_captured_seconds_not_light_start_time() -> None:
     coordinator = _coordinator({"stage1": {"lgtOnDur": 43260, "lgtOnTime": 0}})
     entity = VivosunSeedSettingNumber(coordinator, "device-1", 1, "lgtOnDur")
-    assert entity.name == "Germination Light Duration"
+    assert entity.name == "Light Duration"
     assert entity.native_unit_of_measurement == "s"
     assert (entity.native_min_value, entity.native_max_value, entity.native_step) == (0, 86400, 1)
     assert entity.native_value == 43260
@@ -441,3 +441,16 @@ def test_device_page_separates_controls_sensors_and_stage_recipes() -> None:
     assert VivosunSeedStageSwitch(coordinator, "device-1", 1, "lgtEn").entity_category == "config"
     # Readings: stay under Sensors.
     assert VivosunSeedLiveLightSensor(coordinator, "device-1").entity_category is None
+
+
+def test_stage_settings_use_a_child_device_once_the_vseed_is_registered() -> None:
+    coordinator = _coordinator({"state": 2})
+    number = VivosunSeedSettingNumber(coordinator, "device-1", 2, "tTemp", parent_device_id="registry-parent")
+    switch = VivosunSeedStageSwitch(coordinator, "device-1", 2, "lgtEn", parent_device_id="registry-parent")
+    for entity in (number, switch):
+        info = entity.device_info
+        assert info["identifiers"] == {("vivosun_growhub", "device-1:stage2")}
+        assert (info["name"], info["parent_device_id"]) == ("Rooting", "registry-parent")
+    # The stage is in the device name, so entity names drop it; unique ids keep it and stay unchanged.
+    assert (number.name, number.unique_id) == ("Root Temperature", "vivosun_growhub_device-1_seed_stage2_tTemp")
+    assert (switch.name, switch.unique_id) == ("Light Enabled", "vivosun_growhub_device-1_seed_stage2_lgtEn")
