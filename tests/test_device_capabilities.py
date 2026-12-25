@@ -39,7 +39,7 @@ _CONTROLLER = (*_INSIDE, *_OUTSIDE, "coreTemp", "rssi")
     pytest.param(
         "VSSBS40", "GrowHub controller", "vseed",
         ("rTemp", "hTemp", *_PROBE, "seed_current_light_intensity", "seed_current_fan_level",
-         "seed_irrigation_mode"),
+         "seed_irrigation_mode", "seed_current_target_root_temperature", "seed_current_target_dome_humidity"),
         id="s40-model-beats-controller-name",
     ),
     ("VSCTL001", "Device", "controller", _CONTROLLER),

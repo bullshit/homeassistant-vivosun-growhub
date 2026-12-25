@@ -38,7 +38,7 @@ from .entity_helpers import build_device_info, is_entity_available, sensor_slice
 from .garden_display import GardenScheduleClock, GardenSelection, garden_stage_clock, select_garden_plan
 from .ports import E25_CONFIGURED_DEVICES, E42AP_CONFIGURED_DEVICES, E42AP_CONFIGURED_PORTS, configured_port_device
 from .shadow import cfan_shadow_to_percentage, dfan_shadow_to_percentage
-from .vseed import PUMP_MODES, STAGES, pump_mode_name, reported_seed
+from .vseed import PUMP_MODES, SETTING_LIMITS, STAGES, pump_mode_name, reported_seed
 from .x42 import accessory_attributes, is_x42, watch_accessory
 
 if TYPE_CHECKING:
@@ -323,6 +323,8 @@ async def async_setup_entry(
             entities.append(VivosunSeedLiveLightSensor(coordinator, device.device_id))
             entities.append(VivosunSeedLiveFanSensor(coordinator, device.device_id))
             entities.append(VivosunSeedIrrigationModeSensor(coordinator, device.device_id))
+            entities.append(VivosunSeedTargetSensor(coordinator, device.device_id, "tTemp"))
+            entities.append(VivosunSeedTargetSensor(coordinator, device.device_id, "tHumi"))
         allowed_keys = sensor_keys(device.device_type, device.model_token)
         for description in (*_ALL_SENSOR_DESCRIPTIONS, *_THB1_SENSORS):
             if description.channel_key in allowed_keys:
@@ -688,6 +690,51 @@ class VivosunSeedIrrigationModeSensor(CoordinatorEntity[VivosunCoordinator], Sen
             "duration_seconds": current.get("pumpOnDur"),
             "runs_per_day": current.get("pumpDailyRuns"),
         }
+
+
+_SEED_TARGETS: dict[str, tuple[str, str, SensorDeviceClass, str, int]] = {
+    "tTemp": ("Current Target Root Temperature", "seed_current_target_root_temperature",
+              SensorDeviceClass.TEMPERATURE, UnitOfTemperature.CELSIUS, 1),
+    "tHumi": ("Current Target Dome Humidity", "seed_current_target_dome_humidity",
+              SensorDeviceClass.HUMIDITY, PERCENTAGE, 0),
+}
+
+
+class VivosunSeedTargetSensor(CoordinatorEntity[VivosunCoordinator], SensorEntity):  # type: ignore[misc]
+    """Target the S40 controls to now: reported curParams, which the firmware copies from the active stage."""
+
+    _attr_has_entity_name = True
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_icon = "mdi:target"
+
+    def __init__(self, coordinator: VivosunCoordinator, device_id: str, key: str) -> None:
+        super().__init__(coordinator)
+        if key not in _SEED_TARGETS:
+            raise ValueError("Unsupported VSeed target")
+        self._device_id = device_id
+        self._key = key
+        name, suffix, device_class, unit, precision = _SEED_TARGETS[key]
+        self._attr_name = name
+        self._attr_unique_id = f"vivosun_growhub_{device_id}_{suffix}"
+        self._attr_device_class = device_class
+        self._attr_native_unit_of_measurement = unit
+        self._attr_suggested_display_precision = precision
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        return build_device_info(self.coordinator, self._device_id)
+
+    @property
+    def available(self) -> bool:
+        return is_entity_available(self.coordinator, self._device_id)
+
+    @property
+    def native_value(self) -> float | None:
+        """None outside the settable range, e.g. the zeros the firmware writes into curParams in Standby."""
+        current = reported_seed(self.coordinator, self._device_id).get("curParams")
+        raw = current.get(self._key) if isinstance(current, dict) else None
+        low, high, _ = SETTING_LIMITS[self._key]
+        return raw / 100 if type(raw) is int and low <= raw <= high else None
 
 
 class VivosunChannelSensorEntity(CoordinatorEntity[VivosunCoordinator], SensorEntity):  # type: ignore[misc]
