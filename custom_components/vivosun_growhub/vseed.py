@@ -64,6 +64,28 @@ def stage_name(state: int) -> str | None:
     return STAGES[state] if type(state) is int and 0 <= state < len(STAGES) else None
 
 
+_LIGHT_SCHEDULE = ("lgtLv", "lgtOnTime", "lgtOnDur")
+_CUSTOM_SCHEDULE = ("pumpOnTime", "pumpDailyRuns")
+
+
+def stage_setting_applies(stage: object, key: str) -> bool:
+    """Whether a stage recipe setting is in use, from that stage's own reported switches.
+
+    Light settings need the stage's light on; irrigation mode needs irrigation on; start time and runs per day
+    belong to the Custom Schedule mode. Missing or unknown switches count as in use, so nothing hides on
+    incomplete data.
+    """
+    if not isinstance(stage, Mapping):
+        return True
+    if key in _LIGHT_SCHEDULE:
+        return stage.get("lgtEn") != 0
+    if key == "pumpMode":
+        return stage.get("pumpEn") != 0
+    if key in _CUSTOM_SCHEDULE:
+        return stage.get("pumpEn") != 0 and stage.get("pumpMode") != 1
+    return True
+
+
 def reported_seed(coordinator: object, device_id: str) -> Mapping[str, object]:
     """Read only the reported seed subtree, never a desired acknowledgement."""
     from .entity_helpers import shadow_slice

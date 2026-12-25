@@ -16,7 +16,7 @@ from .devices import MODEL_A22, MODEL_H05
 from .discovery import watch_devices
 from .entity_helpers import build_device_info, is_entity_available, shadow_slice
 from .ports import A22_PORTS
-from .vseed import SETTING_LIMITS, STAGES, command, reported_seed
+from .vseed import SETTING_LIMITS, STAGES, command, reported_seed, stage_setting_applies
 from .x42 import AI_SETTINGS, HUMIDITY_SETTINGS, is_x42, watch_accessory
 
 if TYPE_CHECKING:
@@ -29,12 +29,14 @@ if TYPE_CHECKING:
     from .models import RuntimeData
     from .x42 import Path, Setting
 
-_SETTINGS = {
-    "tTemp": ("Root Temperature", 100, UnitOfTemperature.CELSIUS),
-    "tHumi": ("Dome Humidity", 100, PERCENTAGE),
-    "lgtLv": ("Light Intensity", 1, PERCENTAGE),
-    # The app writes whole minutes (captured 43260, 85380 and 120 s), shown here in minutes.
-    "lgtOnDur": ("Light Duration", 60, UnitOfTime.MINUTES),
+# name, device units per shown unit, unit, step shown in Home Assistant
+_SETTINGS: dict[str, tuple[str, int, str | None, float]] = {
+    # The app changes root temperature in whole degrees (captured writes 2400, 2500, 2600).
+    "tTemp": ("Root Temperature", 100, UnitOfTemperature.CELSIUS, 1),
+    "tHumi": ("Dome Humidity", 100, PERCENTAGE, 1),
+    "lgtLv": ("Light Intensity", 1, PERCENTAGE, 1),
+    # Seconds on the device, hours here; writes round to the whole minutes the app uses (43260, 85380, 120 s).
+    "lgtOnDur": ("Light Duration", 3600, UnitOfTime.HOURS, 0.25),
 }
 _DEVICE_CLASSES = {
     "tTemp": NumberDeviceClass.TEMPERATURE,
@@ -234,14 +236,14 @@ class VivosunSeedSettingNumber(CoordinatorEntity[VivosunCoordinator], NumberEnti
         self._device_id = device_id
         self._phase = phase
         self._key = key
-        name, scale, unit = _SETTINGS[key]
-        low, high, step = SETTING_LIMITS[key]
+        name, scale, unit, step = _SETTINGS[key]
+        low, high, _ = SETTING_LIMITS[key]
         self._scale = scale
         self._attr_name = f"{STAGES[phase]} {name}"
         self._attr_unique_id = f"vivosun_growhub_{device_id}_seed_stage{phase}_{key}"
         self._attr_native_min_value = low / scale
         self._attr_native_max_value = high / scale
-        self._attr_native_step = step / scale
+        self._attr_native_step = step
         self._attr_native_unit_of_measurement = unit
         self._attr_device_class = _DEVICE_CLASSES.get(key)
         self._attr_mode = NumberMode.BOX
@@ -252,7 +254,9 @@ class VivosunSeedSettingNumber(CoordinatorEntity[VivosunCoordinator], NumberEnti
 
     @property
     def available(self) -> bool:
-        return is_entity_available(self.coordinator, self._device_id)
+        """Unavailable while the stage does not use it, e.g. Light Duration with the stage's light off."""
+        stage = reported_seed(self.coordinator, self._device_id).get(f"stage{self._phase}")
+        return is_entity_available(self.coordinator, self._device_id) and stage_setting_applies(stage, self._key)
 
     @property
     def native_value(self) -> float | None:
@@ -260,17 +264,21 @@ class VivosunSeedSettingNumber(CoordinatorEntity[VivosunCoordinator], NumberEnti
         value = stored.get(self._key) if isinstance(stored, dict) else None
         if type(value) is not int:
             return None
-        shown = value / self._scale
-        # Whole-step settings (percent, minutes, runs) read as whole numbers rather than "90.0".
-        return int(shown) if shown.is_integer() and float(self._attr_native_step).is_integer() else shown
+        shown = round(value / self._scale, 2)
+        # Whole values read as "25" or "18" rather than "25.0"; others such as 23.3 °C stay as stored.
+        return int(shown) if shown.is_integer() else shown
 
     async def async_set_native_value(self, value: float) -> None:
         """Publish the exact stored recipe field; reported echo owns the UI state."""
-        scaled = value * self._scale
-        if not scaled.is_integer():
-            raise ValueError("VSeed setting precision is invalid")
+        if self._key == "lgtOnDur":
+            raw = round(value * 60) * 60
+        else:
+            scaled = value * self._scale
+            if abs(scaled - round(scaled)) > 1e-6:
+                raise ValueError("VSeed setting precision is invalid")
+            raw = round(scaled)
         await self.coordinator.async_publish_shadow_update(
-            command((f"stage{self._phase}", self._key), int(scaled)),
+            command((f"stage{self._phase}", self._key), raw),
             device_id=self._device_id,
             qos=1,
         )

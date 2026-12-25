@@ -2,7 +2,7 @@
 
 import json
 from datetime import UTC, datetime
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from homeassistant.core import HomeAssistant
@@ -22,7 +22,13 @@ from custom_components.vivosun_growhub.sensor import (
 )
 from custom_components.vivosun_growhub.shadow import parse_reported_fragment, parse_shadow_document
 from custom_components.vivosun_growhub.switch import VivosunSeedIrrigationSwitch, VivosunSeedStageSwitch
-from custom_components.vivosun_growhub.vseed import command, parse_point_log, reported_seed, stage_name
+from custom_components.vivosun_growhub.vseed import (
+    command,
+    parse_point_log,
+    reported_seed,
+    stage_name,
+    stage_setting_applies,
+)
 
 
 def test_vseed_model_token_overrides_friendly_name() -> None:
@@ -403,20 +409,24 @@ async def test_stage_setting_reads_stored_recipe_and_writes_only_that_stage() ->
 
 
 @pytest.mark.asyncio
-async def test_stage_light_duration_shows_captured_seconds_as_whole_minutes() -> None:
-    # Captured app writes: 43260 s (721 min) and 85380 s (1423 min).
-    coordinator = _coordinator({"stage1": {"lgtOnDur": 43260, "lgtOnTime": 0}})
+async def test_stage_light_duration_shows_hours_and_writes_whole_minutes() -> None:
+    # Captured app writes: 43260 s (12 h 1 min), 85380 s (23 h 43 min) and 64800 s (18 h).
+    coordinator = _coordinator({"stage1": {"lgtEn": 1, "lgtOnDur": 64800, "lgtOnTime": 0},
+                                "stage2": {"lgtEn": 1, "lgtOnDur": 43260}})
     entity = VivosunSeedSettingNumber(coordinator, "device-1", 1, "lgtOnDur")
     assert entity.name == "Germination Light Duration"
-    assert (entity.native_unit_of_measurement, entity.device_class) == ("min", "duration")
-    assert (entity.native_min_value, entity.native_max_value, entity.native_step) == (0, 1440, 1)
-    assert entity.native_value == 721
+    assert (entity.native_unit_of_measurement, entity.device_class) == ("h", "duration")
+    assert (entity.native_min_value, entity.native_max_value, entity.native_step) == (0, 24, 0.25)
+    assert entity.native_value == 18
     assert type(entity.native_value) is int
-    await entity.async_set_native_value(1423)
-    coordinator.async_publish_shadow_update.assert_awaited_once_with(
-        {"state": {"desired": {"seed": {"stage1": {"lgtOnDur": 85380}}}}}, device_id="device-1", qos=1
-    )
-    assert entity.native_value == 721
+    assert VivosunSeedSettingNumber(coordinator, "device-1", 2, "lgtOnDur").native_value == 12.02
+    await entity.async_set_native_value(12.5)
+    await entity.async_set_native_value(23.7166)  # 23 h 43 min, typed as hours
+    calls = coordinator.async_publish_shadow_update.await_args_list
+    assert [call.args[0]["state"]["desired"]["seed"] for call in calls] == [
+        {"stage1": {"lgtOnDur": 45000}}, {"stage1": {"lgtOnDur": 85380}},
+    ]
+    assert entity.native_value == 18
     with pytest.raises(ValueError):
         VivosunSeedSettingNumber(coordinator, "device-1", 1, "lgtOnTime")
 
@@ -438,6 +448,9 @@ def test_stage_settings_read_as_whole_numbers_and_readings_round_for_display() -
     values = {key: VivosunSeedSettingNumber(coordinator, "device-1", 2, key).native_value
               for key in ("tTemp", "tHumi", "lgtLv")}
     assert values == {"tTemp": 23.3, "tHumi": 70, "lgtLv": 90}
+    # The app steps root temperature in whole degrees; a stored 25.00 °C reads as 25.
+    root = VivosunSeedSettingNumber(_coordinator({"stage1": {"tTemp": 2500}}), "device-1", 1, "tTemp")
+    assert (root.native_value, root.native_step) == (25, 1)
     assert type(values["tHumi"]) is int and type(values["lgtLv"]) is int
     assert VivosunSeedSettingNumber(coordinator, "device-1", 2, "tTemp").device_class == "temperature"
     assert VivosunSeedSettingNumber(coordinator, "device-1", 2, "tHumi").device_class == "humidity"
@@ -446,3 +459,27 @@ def test_stage_settings_read_as_whole_numbers_and_readings_round_for_display() -
         "seed_root_temperature": 1, "seed_heater_temperature": 1, "seed_dome_temperature": 1,
         "seed_dome_humidity": 1, "seed_vpd": 2,
     }
+
+
+@pytest.mark.parametrize(("stage", "unavailable"), [
+    ({"lgtEn": 1, "pumpEn": 1, "pumpMode": 2}, set()),
+    ({"lgtEn": 0, "pumpEn": 1, "pumpMode": 2}, {"lgtLv", "lgtOnTime", "lgtOnDur"}),
+    ({"lgtEn": 1, "pumpEn": 0, "pumpMode": 2}, {"pumpMode", "pumpOnTime", "pumpDailyRuns"}),
+    ({"lgtEn": 1, "pumpEn": 1, "pumpMode": 1}, {"pumpOnTime", "pumpDailyRuns"}),
+    # Unknown switches never hide a setting.
+    ({}, set()),
+])
+def test_stage_settings_apply_only_while_the_stage_uses_them(stage: dict[str, int], unavailable: set[str]) -> None:
+    keys = ("tTemp", "tHumi", "lgtEn", "lgtLv", "lgtOnTime", "lgtOnDur", "pumpEn", "pumpMode", "pumpOnTime",
+            "pumpDailyRuns")
+    assert {key for key in keys if not stage_setting_applies(stage, key)} == unavailable
+
+
+def test_stage_number_is_unavailable_while_its_stage_does_not_use_it() -> None:
+    coordinator = _coordinator({"stage1": {"lgtEn": 0, "lgtLv": 100}, "stage2": {"lgtEn": 1, "lgtLv": 90}})
+    coordinator.is_mqtt_connected = True
+    with_light_off = VivosunSeedSettingNumber(coordinator, "device-1", 1, "lgtLv")
+    with_light_on = VivosunSeedSettingNumber(coordinator, "device-1", 2, "lgtLv")
+    with patch("custom_components.vivosun_growhub.number.is_entity_available", return_value=True):
+        assert (with_light_off.available, with_light_on.available) == (False, True)
+        assert VivosunSeedSettingNumber(coordinator, "device-1", 1, "tTemp").available is True
