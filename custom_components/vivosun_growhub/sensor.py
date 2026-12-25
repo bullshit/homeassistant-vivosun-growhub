@@ -647,9 +647,9 @@ class VivosunSeedLiveFanSensor(_VivosunSeedLiveLevelSensor):
 
 
 _SEED_TARGETS: dict[str, tuple[str, str, SensorDeviceClass, str, int]] = {
-    "tTemp": ("Current Target Root Temperature", "seed_current_target_root_temperature",
+    "tTemp": ("Target Root Temperature", "seed_current_target_root_temperature",
               SensorDeviceClass.TEMPERATURE, UnitOfTemperature.CELSIUS, 1),
-    "tHumi": ("Current Target Dome Humidity", "seed_current_target_dome_humidity",
+    "tHumi": ("Target Dome Humidity", "seed_current_target_dome_humidity",
               SensorDeviceClass.HUMIDITY, PERCENTAGE, 0),
 }
 

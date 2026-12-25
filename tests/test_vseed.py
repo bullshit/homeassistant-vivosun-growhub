@@ -441,10 +441,10 @@ def test_current_targets_read_reported_cur_params_not_stage_recipes() -> None:
     })
     temperature = VivosunSeedTargetSensor(coordinator, "device-1", "tTemp")
     humidity = VivosunSeedTargetSensor(coordinator, "device-1", "tHumi")
-    assert (temperature.name, temperature.native_value) == ("Current Target Root Temperature", 23.3)
+    assert (temperature.name, temperature.native_value) == ("Target Root Temperature", 23.3)
     assert (temperature.device_class, temperature.native_unit_of_measurement) == ("temperature", "°C")
     assert temperature.unique_id == "vivosun_growhub_device-1_seed_current_target_root_temperature"
-    assert (humidity.name, humidity.native_value) == ("Current Target Dome Humidity", 70.0)
+    assert (humidity.name, humidity.native_value) == ("Target Dome Humidity", 70.0)
     assert (humidity.device_class, humidity.native_unit_of_measurement) == ("humidity", "%")
     assert humidity.unique_id == "vivosun_growhub_device-1_seed_current_target_dome_humidity"
     with pytest.raises(ValueError):
