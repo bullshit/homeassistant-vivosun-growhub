@@ -19,6 +19,7 @@ from custom_components.vivosun_growhub.sensor import (
     VivosunChannelSensorEntity,
     VivosunSeedLiveFanSensor,
     VivosunSeedLiveLightSensor,
+    VivosunSeedTargetSensor,
 )
 from custom_components.vivosun_growhub.shadow import parse_reported_fragment, parse_shadow_document
 from custom_components.vivosun_growhub.switch import VivosunSeedIrrigationSwitch, VivosunSeedStageSwitch
@@ -429,3 +430,37 @@ async def test_stage_light_enable_is_stored_setting_not_live_light_state() -> No
         {"state": {"desired": {"seed": {"stage1": {"lgtEn": 1}}}}}, device_id="device-1", qos=1
     )
     assert entity.is_on is False
+
+
+def test_current_targets_read_reported_cur_params_not_stage_recipes() -> None:
+    # Captured: app set stage2.tTemp 2500 -> 2600 while Rooting was active; reported stage2 and curParams
+    # both followed within a second. The firmware also mirrors curParams into desired, which is ignored.
+    coordinator = _coordinator({
+        "state": 3, "curParams": {"tTemp": 2330, "tHumi": 7000},
+        "stage2": {"tTemp": 2500, "tHumi": 8000}, "stage3": {"tTemp": 2330, "tHumi": 7000},
+    })
+    temperature = VivosunSeedTargetSensor(coordinator, "device-1", "tTemp")
+    humidity = VivosunSeedTargetSensor(coordinator, "device-1", "tHumi")
+    assert (temperature.name, temperature.native_value) == ("Current Target Root Temperature", 23.3)
+    assert (temperature.device_class, temperature.native_unit_of_measurement) == ("temperature", "°C")
+    assert temperature.unique_id == "vivosun_growhub_device-1_seed_current_target_root_temperature"
+    assert (humidity.name, humidity.native_value) == ("Current Target Dome Humidity", 70.0)
+    assert (humidity.device_class, humidity.native_unit_of_measurement) == ("humidity", "%")
+    assert humidity.unique_id == "vivosun_growhub_device-1_seed_current_target_dome_humidity"
+    with pytest.raises(ValueError):
+        VivosunSeedTargetSensor(coordinator, "device-1", "lgtLv")
+
+
+@pytest.mark.parametrize("seed", [
+    {},
+    {"curParams": None},
+    # Standby: the firmware resets curParams to zeros.
+    {"state": 0, "curParams": {"tTemp": 0, "tHumi": 0}},
+    {"curParams": {"tTemp": 3201, "tHumi": 9901}},
+    {"curParams": {"tTemp": "2500", "tHumi": True}},
+    {"curParams": {"tTemp": 25.0, "tHumi": 70.0}},
+])
+def test_current_targets_reject_missing_and_standby_values(seed: dict[str, object]) -> None:
+    coordinator = _coordinator(seed)
+    assert VivosunSeedTargetSensor(coordinator, "device-1", "tTemp").native_value is None
+    assert VivosunSeedTargetSensor(coordinator, "device-1", "tHumi").native_value is None
