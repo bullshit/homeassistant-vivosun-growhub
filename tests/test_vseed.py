@@ -559,6 +559,7 @@ async def test_stage_light_start_reads_stored_recipe_and_writes_seconds_of_devic
     })
     germination = VivosunSeedStageStart(coordinator, "device-1", 1, "lgtOnTime")
     assert germination.name == "Germination Light Start"
+    assert germination.entity_category == "config"
     assert germination.unique_id == "vivosun_growhub_device-1_seed_stage1_lgtOnTime"
     assert germination.native_value == dt_time(16, 37)
     assert VivosunSeedStageStart(coordinator, "device-1", 2, "lgtOnTime").native_value == dt_time(5, 0)
