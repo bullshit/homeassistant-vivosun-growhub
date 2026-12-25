@@ -409,6 +409,20 @@ async def test_stage_setting_reads_stored_recipe_and_writes_only_that_stage() ->
 
 
 @pytest.mark.asyncio
+async def test_stage_root_temperature_writes_tenths_of_a_degree() -> None:
+    coordinator = _coordinator({"stage3": {"tTemp": 2330}})
+    entity = VivosunSeedSettingNumber(coordinator, "device-1", 3, "tTemp")
+    assert (entity.native_min_value, entity.native_max_value, entity.native_step) == (20, 32, 0.1)
+    await entity.async_set_native_value(23.4)
+    # 75.2 °F converted back by HA: a fraction of a tenth, rounded to the 0.1 °C the device stores.
+    await entity.async_set_native_value(23.999999999)
+    calls = coordinator.async_publish_shadow_update.await_args_list
+    assert [call.args[0]["state"]["desired"]["seed"] for call in calls] == [
+        {"stage3": {"tTemp": 2340}}, {"stage3": {"tTemp": 2400}},
+    ]
+
+
+@pytest.mark.asyncio
 async def test_stage_light_duration_shows_hours_and_writes_whole_minutes() -> None:
     # Captured app writes: 43260 s (12 h 1 min), 85380 s (23 h 43 min) and 64800 s (18 h).
     coordinator = _coordinator({"stage1": {"lgtEn": 1, "lgtOnDur": 64800, "lgtOnTime": 0},
@@ -448,9 +462,9 @@ def test_stage_settings_read_as_whole_numbers_and_readings_round_for_display() -
     values = {key: VivosunSeedSettingNumber(coordinator, "device-1", 2, key).native_value
               for key in ("tTemp", "tHumi", "lgtLv")}
     assert values == {"tTemp": 23.3, "tHumi": 70, "lgtLv": 90}
-    # The app steps root temperature in whole degrees; a stored 25.00 °C reads as 25.
+    # The app steps root temperature in tenths of a degree; a stored 25.00 °C reads as 25.
     root = VivosunSeedSettingNumber(_coordinator({"stage1": {"tTemp": 2500}}), "device-1", 1, "tTemp")
-    assert (root.native_value, root.native_step) == (25, 1)
+    assert (root.native_value, root.native_step) == (25, 0.1)
     assert type(values["tHumi"]) is int and type(values["lgtLv"]) is int
     assert VivosunSeedSettingNumber(coordinator, "device-1", 2, "tTemp").device_class == "temperature"
     assert VivosunSeedSettingNumber(coordinator, "device-1", 2, "tHumi").device_class == "humidity"
