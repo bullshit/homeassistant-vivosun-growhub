@@ -285,6 +285,7 @@ class VivosunSeedIrrigationModeSelect(CoordinatorEntity[VivosunCoordinator], Sel
     """Choose a stage recipe's irrigation mode: Light-Dependent or Custom Schedule."""
 
     _attr_has_entity_name = True
+    _attr_entity_category = EntityCategory.CONFIG
     _attr_icon = "mdi:sprinkler-variant"
 
     def __init__(self, coordinator: VivosunCoordinator, device_id: str, phase: int) -> None:

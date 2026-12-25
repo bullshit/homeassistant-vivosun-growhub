@@ -116,6 +116,7 @@ class VivosunSeedIrrigationStart(CoordinatorEntity[VivosunCoordinator], TimeEnti
     """A VSeed stage recipe's first irrigation time (pumpOnTime, seconds of device day)."""
 
     _attr_has_entity_name = True
+    _attr_entity_category = EntityCategory.CONFIG
     _attr_icon = "mdi:clock-outline"
 
     def __init__(self, coordinator: VivosunCoordinator, device_id: str, phase: int) -> None:

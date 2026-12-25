@@ -458,6 +458,7 @@ async def test_irrigation_mode_select_reads_stage_and_writes_captured_command() 
     rooting = VivosunSeedIrrigationModeSelect(coordinator, "device-1", 2)
     seedling = VivosunSeedIrrigationModeSelect(coordinator, "device-1", 3)
     assert rooting.name == "Rooting Irrigation Mode"
+    assert rooting.entity_category == "config"
     assert rooting.options == ["Light-Dependent", "Custom Schedule"]
     assert rooting.current_option == "Custom Schedule"
     assert seedling.current_option == "Light-Dependent"
