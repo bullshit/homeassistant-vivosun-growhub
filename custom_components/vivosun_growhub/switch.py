@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, cast
 
 from homeassistant.components.switch import SwitchEntity
+from homeassistant.const import EntityCategory
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
@@ -229,6 +230,7 @@ class VivosunSeedStageSwitch(CoordinatorEntity[VivosunCoordinator], SwitchEntity
     """Edit a stored stage recipe's light or pump enable flag."""
 
     _attr_has_entity_name = True
+    _attr_entity_category = EntityCategory.CONFIG
 
     def __init__(self, coordinator: VivosunCoordinator, device_id: str, phase: int, key: str) -> None:
         super().__init__(coordinator)

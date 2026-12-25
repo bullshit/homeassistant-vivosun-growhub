@@ -429,3 +429,15 @@ async def test_stage_light_enable_is_stored_setting_not_live_light_state() -> No
         {"state": {"desired": {"seed": {"stage1": {"lgtEn": 1}}}}}, device_id="device-1", qos=1
     )
     assert entity.is_on is False
+
+
+def test_device_page_separates_controls_sensors_and_stage_recipes() -> None:
+    coordinator = _coordinator({"state": 2})
+    # Operated directly: stay under Controls.
+    assert VivosunSeedStageSelect(coordinator, "device-1").entity_category is None
+    assert VivosunSeedIrrigationSwitch(coordinator, "device-1").entity_category is None
+    # Stored per-stage recipes: under Configuration, like the A22 port settings.
+    assert VivosunSeedSettingNumber(coordinator, "device-1", 1, "tTemp").entity_category == "config"
+    assert VivosunSeedStageSwitch(coordinator, "device-1", 1, "lgtEn").entity_category == "config"
+    # Readings: stay under Sensors.
+    assert VivosunSeedLiveLightSensor(coordinator, "device-1").entity_category is None
