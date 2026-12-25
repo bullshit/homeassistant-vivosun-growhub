@@ -121,14 +121,14 @@ def test_seed_fan_and_heater_levels_read_reported_actuator_state() -> None:
     fan = VivosunSeedLiveFanSensor(coordinator, "device-1")
     heater = VivosunSeedHeaterBinarySensorEntity(coordinator, "device-1")
     light = VivosunSeedLiveLightSensor(coordinator, "device-1")
-    assert (fan.name, fan.native_value, fan.native_unit_of_measurement) == ("Current Fan Level", 33, "%")
+    assert (fan.name, fan.native_value, fan.native_unit_of_measurement) == ("Fan Level", 33, "%")
     assert (heater.name, heater.is_on, heater.device_class) == ("Heater", False, "running")
     assert fan.unique_id == "vivosun_growhub_device-1_seed_current_fan_level"
     assert heater.unique_id == "vivosun_growhub_device-1_seed_heater"
     # Only 0 and 100 have been observed; any other positive level still means heating.
     for level, on in ((100, True), (1, True), (0, False)):
         assert VivosunSeedHeaterBinarySensorEntity(_coordinator({"heaterLv": level}), "device-1").is_on is on
-    assert light.name == "Current Light Intensity"
+    assert light.name == "Light Intensity"
     assert light.unique_id == "vivosun_growhub_device-1_seed_current_light_intensity"
 
 
@@ -341,7 +341,7 @@ def test_command_matches_single_field_seed_shadow(
     (("state",), 4), (("state",), True), (("quickAct", "waterTime"), 30),
     (("stage1", "lgtLv"), 24), (("stage1", "lgtLv"), 101),
     (("stage5", "pumpMode"), 1), (("stage2", "pumpMode"), 3),
-    (("stage1", "lgtOnDur"), 86401), (("stage1", "lgtOnTime"), 21600),
+    (("stage1", "lgtOnDur"), 86401), (("stage1", "lgtOnDur"), 43261), (("stage1", "lgtOnTime"), 21600),
 ])
 def test_unsupported_seed_commands_are_rejected(path: tuple[str, ...], value: int) -> None:
     with pytest.raises(ValueError):
@@ -403,18 +403,20 @@ async def test_stage_setting_reads_stored_recipe_and_writes_only_that_stage() ->
 
 
 @pytest.mark.asyncio
-async def test_stage_light_duration_accepts_captured_seconds_not_light_start_time() -> None:
+async def test_stage_light_duration_shows_captured_seconds_as_whole_minutes() -> None:
+    # Captured app writes: 43260 s (721 min) and 85380 s (1423 min).
     coordinator = _coordinator({"stage1": {"lgtOnDur": 43260, "lgtOnTime": 0}})
     entity = VivosunSeedSettingNumber(coordinator, "device-1", 1, "lgtOnDur")
     assert entity.name == "Germination Light Duration"
-    assert entity.native_unit_of_measurement == "s"
-    assert (entity.native_min_value, entity.native_max_value, entity.native_step) == (0, 86400, 1)
-    assert entity.native_value == 43260
-    await entity.async_set_native_value(85380)
+    assert (entity.native_unit_of_measurement, entity.device_class) == ("min", "duration")
+    assert (entity.native_min_value, entity.native_max_value, entity.native_step) == (0, 1440, 1)
+    assert entity.native_value == 721
+    assert type(entity.native_value) is int
+    await entity.async_set_native_value(1423)
     coordinator.async_publish_shadow_update.assert_awaited_once_with(
         {"state": {"desired": {"seed": {"stage1": {"lgtOnDur": 85380}}}}}, device_id="device-1", qos=1
     )
-    assert entity.native_value == 43260
+    assert entity.native_value == 721
     with pytest.raises(ValueError):
         VivosunSeedSettingNumber(coordinator, "device-1", 1, "lgtOnTime")
 
@@ -429,3 +431,18 @@ async def test_stage_light_enable_is_stored_setting_not_live_light_state() -> No
         {"state": {"desired": {"seed": {"stage1": {"lgtEn": 1}}}}}, device_id="device-1", qos=1
     )
     assert entity.is_on is False
+
+
+def test_stage_settings_read_as_whole_numbers_and_readings_round_for_display() -> None:
+    coordinator = _coordinator({"stage2": {"tTemp": 2330, "tHumi": 7000, "lgtLv": 90}})
+    values = {key: VivosunSeedSettingNumber(coordinator, "device-1", 2, key).native_value
+              for key in ("tTemp", "tHumi", "lgtLv")}
+    assert values == {"tTemp": 23.3, "tHumi": 70, "lgtLv": 90}
+    assert type(values["tHumi"]) is int and type(values["lgtLv"]) is int
+    assert VivosunSeedSettingNumber(coordinator, "device-1", 2, "tTemp").device_class == "temperature"
+    assert VivosunSeedSettingNumber(coordinator, "device-1", 2, "tHumi").device_class == "humidity"
+    precision = {desc.key: desc.suggested_display_precision for desc in _VSEED_SENSORS}
+    assert precision == {
+        "seed_root_temperature": 1, "seed_heater_temperature": 1, "seed_dome_temperature": 1,
+        "seed_dome_humidity": 1, "seed_vpd": 2,
+    }

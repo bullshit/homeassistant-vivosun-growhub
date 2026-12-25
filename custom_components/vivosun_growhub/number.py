@@ -33,7 +33,13 @@ _SETTINGS = {
     "tTemp": ("Root Temperature", 100, UnitOfTemperature.CELSIUS),
     "tHumi": ("Dome Humidity", 100, PERCENTAGE),
     "lgtLv": ("Light Intensity", 1, PERCENTAGE),
-    "lgtOnDur": ("Light Duration", 1, "s"),
+    # The app writes whole minutes (captured 43260, 85380 and 120 s), shown here in minutes.
+    "lgtOnDur": ("Light Duration", 60, UnitOfTime.MINUTES),
+}
+_DEVICE_CLASSES = {
+    "tTemp": NumberDeviceClass.TEMPERATURE,
+    "tHumi": NumberDeviceClass.HUMIDITY,
+    "lgtOnDur": NumberDeviceClass.DURATION,
 }
 
 
@@ -237,6 +243,7 @@ class VivosunSeedSettingNumber(CoordinatorEntity[VivosunCoordinator], NumberEnti
         self._attr_native_max_value = high / scale
         self._attr_native_step = step / scale
         self._attr_native_unit_of_measurement = unit
+        self._attr_device_class = _DEVICE_CLASSES.get(key)
         self._attr_mode = NumberMode.BOX
 
     @property
@@ -251,7 +258,11 @@ class VivosunSeedSettingNumber(CoordinatorEntity[VivosunCoordinator], NumberEnti
     def native_value(self) -> float | None:
         stored = reported_seed(self.coordinator, self._device_id).get(f"stage{self._phase}")
         value = stored.get(self._key) if isinstance(stored, dict) else None
-        return value / self._scale if type(value) is int else None
+        if type(value) is not int:
+            return None
+        shown = value / self._scale
+        # Whole-step settings (percent, minutes, runs) read as whole numbers rather than "90.0".
+        return int(shown) if shown.is_integer() and float(self._attr_native_step).is_integer() else shown
 
     async def async_set_native_value(self, value: float) -> None:
         """Publish the exact stored recipe field; reported echo owns the UI state."""
