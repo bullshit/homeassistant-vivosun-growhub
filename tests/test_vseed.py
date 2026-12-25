@@ -699,3 +699,22 @@ def test_stage_number_is_unavailable_while_its_stage_does_not_use_it() -> None:
     with patch("custom_components.vivosun_growhub.number.is_entity_available", return_value=True):
         assert (with_light_off.available, with_light_on.available) == (False, True)
         assert VivosunSeedSettingNumber(coordinator, "device-1", 1, "tTemp").available is True
+
+
+def test_stage_start_times_and_irrigation_mode_follow_their_stage_switches() -> None:
+    coordinator = _coordinator({
+        "stage1": {"lgtEn": 0, "pumpEn": 0, "pumpMode": 2},
+        "stage2": {"lgtEn": 1, "pumpEn": 1, "pumpMode": 1},
+        "stage3": {"lgtEn": 1, "pumpEn": 1, "pumpMode": 2},
+    })
+    with (patch("custom_components.vivosun_growhub.time.is_entity_available", return_value=True),
+          patch("custom_components.vivosun_growhub.select.is_entity_available", return_value=True)):
+        def shown(phase: int) -> tuple[bool, bool, bool]:
+            return (
+                VivosunSeedStageStart(coordinator, "device-1", phase, "lgtOnTime").available,
+                VivosunSeedStageStart(coordinator, "device-1", phase, "pumpOnTime").available,
+                VivosunSeedIrrigationModeSelect(coordinator, "device-1", phase).available,
+            )
+        assert shown(1) == (False, False, False)  # light and irrigation off
+        assert shown(2) == (True, False, True)  # Light-Dependent: no custom start time
+        assert shown(3) == (True, True, True)

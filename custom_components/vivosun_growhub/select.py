@@ -33,7 +33,7 @@ from .entity_helpers import (
 )
 from .ports import A22_PORTS
 from .shadow import build_light_mode_payload, build_light_spectrum_payload
-from .vseed import PUMP_MODES, STAGES, command, pump_mode_name, reported_seed, stage_name
+from .vseed import PUMP_MODES, STAGES, command, pump_mode_name, reported_seed, stage_name, stage_setting_applies
 from .x42 import AI_POLICY, is_x42
 
 if TYPE_CHECKING:
@@ -318,7 +318,9 @@ class VivosunSeedIrrigationModeSelect(CoordinatorEntity[VivosunCoordinator], Sel
 
     @property
     def available(self) -> bool:
-        return is_entity_available(self.coordinator, self._device_id)
+        """Unavailable while the stage does not use it (light off, irrigation off or not Custom Schedule)."""
+        stage = reported_seed(self.coordinator, self._device_id).get(f"stage{self._phase}")
+        return is_entity_available(self.coordinator, self._device_id) and stage_setting_applies(stage, "pumpMode")
 
     @property
     def current_option(self) -> str | None:

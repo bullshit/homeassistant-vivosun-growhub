@@ -15,7 +15,7 @@ from .devices import MODEL_A22
 from .discovery import watch_devices
 from .entity_helpers import build_device_info, is_entity_available, seed_stage_device_info, seed_stage_parent_id
 from .ports import A22_PORTS
-from .vseed import command, reported_seed
+from .vseed import command, reported_seed, stage_setting_applies
 from .x42 import is_x42
 
 if TYPE_CHECKING:
@@ -146,7 +146,9 @@ class VivosunSeedStageStart(CoordinatorEntity[VivosunCoordinator], TimeEntity): 
 
     @property
     def available(self) -> bool:
-        return is_entity_available(self.coordinator, self._device_id)
+        """Unavailable while the stage does not use it (light off, irrigation off or not Custom Schedule)."""
+        stage = reported_seed(self.coordinator, self._device_id).get(f"stage{self._phase}")
+        return is_entity_available(self.coordinator, self._device_id) and stage_setting_applies(stage, self._key)
 
     @property
     def native_value(self) -> time | None:
