@@ -23,6 +23,7 @@ async def _setup_port_reports(hass: object, *devices: DeviceInfo) -> tuple[Vivos
     coordinator.async_publish_shadow_update = AsyncMock()
     coordinator.data = coordinator._build_state_snapshot()
     entry = MockConfigEntry(domain=DOMAIN, title="Port devices", data={})
+    entry.add_to_hass(hass)  # type: ignore[arg-type]
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = RuntimeData(entry_id=entry.entry_id, coordinator=coordinator)
     entities: list[object] = []
     await async_setup_entry(hass, entry, entities.extend)

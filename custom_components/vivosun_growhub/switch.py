@@ -14,15 +14,21 @@ from .const import DOMAIN
 from .coordinator import VivosunCoordinator
 from .devices import MODEL_A10, MODEL_A22
 from .discovery import watch_devices
-from .entity_helpers import build_device_info, is_entity_available, shadow_slice
+from .entity_helpers import (
+    build_device_info,
+    is_entity_available,
+    seed_stage_device_info,
+    seed_stage_parent_id,
+    shadow_slice,
+)
 from .ports import PORTS_BY_MODEL, PortReport, build_manual_port_payload, reported_port
-from .vseed import STAGES, command, reported_seed
+from .vseed import command, reported_seed
 from .x42 import is_x42
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
     from homeassistant.core import HomeAssistant
-    from homeassistant.helpers.device_registry import DeviceInfo
+    from homeassistant.helpers.device_registry import ChildDeviceInfo, DeviceInfo
     from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
     from .models import DeviceInfo as VivosunDeviceInfo
@@ -74,9 +80,11 @@ async def async_setup_entry(
                 return entities
         if device.device_type == "vseed":
             entities.append(VivosunSeedIrrigationSwitch(coordinator, device.device_id))
-            for phase in (1, 2, 3):
-                entities.append(VivosunSeedStageSwitch(coordinator, device.device_id, phase, "lgtEn"))
-                entities.append(VivosunSeedStageSwitch(coordinator, device.device_id, phase, "pumpEn"))
+            parent = seed_stage_parent_id(hass, entry, coordinator, device.device_id)
+            entities.extend(
+                VivosunSeedStageSwitch(coordinator, device.device_id, phase, key, parent_device_id=parent)
+                for phase in (1, 2, 3) for key in ("lgtEn", "pumpEn")
+            )
         if device.device_type != "curing_box":
             return entities
         for description in _CURING_BOX_SWITCHES:
@@ -232,20 +240,27 @@ class VivosunSeedStageSwitch(CoordinatorEntity[VivosunCoordinator], SwitchEntity
     _attr_has_entity_name = True
     _attr_entity_category = EntityCategory.CONFIG
 
-    def __init__(self, coordinator: VivosunCoordinator, device_id: str, phase: int, key: str) -> None:
+    def __init__(
+        self, coordinator: VivosunCoordinator, device_id: str, phase: int, key: str,
+        *, parent_device_id: str | None = None,
+    ) -> None:
         super().__init__(coordinator)
+        self._parent_device_id = parent_device_id
         if phase not in (1, 2, 3) or key not in ("lgtEn", "pumpEn"):
             raise ValueError("Unsupported VSeed enable setting")
         self._device_id = device_id
         self._phase = phase
         self._key = key
         function = "Light Enabled" if key == "lgtEn" else "Irrigation Enabled"
-        self._attr_name = f"{STAGES[phase]} {function}"
+        self._attr_name = function
         self._attr_unique_id = f"vivosun_growhub_{device_id}_seed_stage{phase}_{key}"
 
     @property
-    def device_info(self) -> DeviceInfo:
-        return build_device_info(self.coordinator, self._device_id)
+    def device_info(self) -> DeviceInfo | ChildDeviceInfo:
+        """The stage's child device once the VSeed is registered; the VSeed itself otherwise."""
+        if self._parent_device_id is None:
+            return build_device_info(self.coordinator, self._device_id)
+        return seed_stage_device_info(self._parent_device_id, self._device_id, self._phase)
 
     @property
     def available(self) -> bool:
