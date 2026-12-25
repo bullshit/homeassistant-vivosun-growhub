@@ -37,8 +37,8 @@ if TYPE_CHECKING:
 
 # name, device units per shown unit, unit, step shown in Home Assistant
 _SETTINGS: dict[str, tuple[str, int, str | None, float]] = {
-    # The app changes root temperature in whole degrees (captured writes 2400, 2500, 2600).
-    "tTemp": ("Root Temperature", 100, UnitOfTemperature.CELSIUS, 1),
+    # The app sets root temperature in tenths of a degree (e.g. 2340 = 23.4 °C), matching SETTING_LIMITS.
+    "tTemp": ("Root Temperature", 100, UnitOfTemperature.CELSIUS, 0.1),
     "tHumi": ("Dome Humidity", 100, PERCENTAGE, 1),
     "lgtLv": ("Light Intensity", 1, PERCENTAGE, 1),
     # Seconds on the device, hours here; writes round to the whole minutes the app uses (43260, 85380, 120 s).
@@ -288,6 +288,9 @@ class VivosunSeedSettingNumber(CoordinatorEntity[VivosunCoordinator], NumberEnti
         """Publish the exact stored recipe field; reported echo owns the UI state."""
         if self._key == "lgtOnDur":
             raw = round(value * 60) * 60
+        elif self._key == "tTemp":
+            # Tenths of a degree, as the app writes; HA's display-unit conversion (°F) can leave fractions.
+            raw = round(value * 10) * 10
         else:
             scaled = value * self._scale
             if abs(scaled - round(scaled)) > 1e-6:
