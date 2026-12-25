@@ -221,6 +221,7 @@ class VivosunSeedSettingNumber(CoordinatorEntity[VivosunCoordinator], NumberEnti
     """Edit one stored stage recipe value without implying live actuator state."""
 
     _attr_has_entity_name = True
+    _attr_entity_category = EntityCategory.CONFIG
 
     def __init__(self, coordinator: VivosunCoordinator, device_id: str, phase: int, key: str) -> None:
         super().__init__(coordinator)

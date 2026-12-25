@@ -607,3 +607,15 @@ def test_current_targets_reject_missing_and_standby_values(seed: dict[str, objec
     coordinator = _coordinator(seed)
     assert VivosunSeedTargetSensor(coordinator, "device-1", "tTemp").native_value is None
     assert VivosunSeedTargetSensor(coordinator, "device-1", "tHumi").native_value is None
+
+
+def test_device_page_separates_controls_sensors_and_stage_recipes() -> None:
+    coordinator = _coordinator({"state": 2})
+    # Operated directly: stay under Controls.
+    assert VivosunSeedStageSelect(coordinator, "device-1").entity_category is None
+    assert VivosunSeedIrrigationSwitch(coordinator, "device-1").entity_category is None
+    # Stored per-stage recipes: under Configuration, like the A22 port settings.
+    assert VivosunSeedSettingNumber(coordinator, "device-1", 1, "tTemp").entity_category == "config"
+    assert VivosunSeedStageSwitch(coordinator, "device-1", 1, "lgtEn").entity_category == "config"
+    # Readings: stay under Sensors.
+    assert VivosunSeedLiveLightSensor(coordinator, "device-1").entity_category is None
