@@ -38,7 +38,7 @@ from .entity_helpers import build_device_info, is_entity_available, sensor_slice
 from .garden_display import GardenScheduleClock, GardenSelection, garden_stage_clock, select_garden_plan
 from .ports import E25_CONFIGURED_DEVICES, E42AP_CONFIGURED_DEVICES, E42AP_CONFIGURED_PORTS, configured_port_device
 from .shadow import cfan_shadow_to_percentage, dfan_shadow_to_percentage
-from .vseed import reported_seed
+from .vseed import fan_reported_at, live_fan_level, reported_seed
 from .x42 import accessory_attributes, is_x42, watch_accessory
 
 if TYPE_CHECKING:
@@ -636,12 +636,20 @@ class VivosunSeedLiveLightSensor(_VivosunSeedLiveLevelSensor):
 
 
 class VivosunSeedLiveFanSensor(_VivosunSeedLiveLevelSensor):
-    """Actual S40 fan level from the reported actuator state; the device runs it on its own."""
+    """Actual S40 fan level from the newer of the reported actuator state and the point-log sample."""
 
     _seed_key = "dfanLv"
     _unique_suffix = "seed_current_fan_level"
     _attr_name = "Current Fan Level"
     _attr_icon = "mdi:fan"
+
+    @property
+    def native_value(self) -> int | None:
+        return live_fan_level(
+            reported_seed(self.coordinator, self._device_id),
+            fan_reported_at(self.coordinator, self._device_id),
+            sensor_slice(self.coordinator, self._device_id),
+        )
 
 
 class VivosunChannelSensorEntity(CoordinatorEntity[VivosunCoordinator], SensorEntity):  # type: ignore[misc]

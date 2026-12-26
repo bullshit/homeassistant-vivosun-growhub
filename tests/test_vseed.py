@@ -22,7 +22,13 @@ from custom_components.vivosun_growhub.sensor import (
 )
 from custom_components.vivosun_growhub.shadow import parse_reported_fragment, parse_shadow_document
 from custom_components.vivosun_growhub.switch import VivosunSeedIrrigationSwitch, VivosunSeedStageSwitch
-from custom_components.vivosun_growhub.vseed import command, parse_point_log, reported_seed, stage_name
+from custom_components.vivosun_growhub.vseed import (
+    command,
+    parse_point_log,
+    reported_fan_timestamp,
+    reported_seed,
+    stage_name,
+)
 
 
 def test_vseed_model_token_overrides_friendly_name() -> None:
@@ -50,6 +56,7 @@ async def test_vseed_point_log_omits_scene_id_without_changing_other_models() ->
     device = DeviceInfo("device-1", 'VSSBS40', MqttRoute("id-VSSBS40-1", "thing/1"), "Seed", True, 0, "vseed")
     assert await api.get_point_log(tokens, device, start_time=1, end_time=2) == {
         "rTemp": None, "hTemp": None, "pTemp": None, "pHumi": None, "pVpd": None, "rssi": None,
+        "seed_dfan": None, "seed_sample_time": None,
     }
     first_payload = api._request_json.await_args.kwargs["json_body"]
     assert first_payload == {
@@ -80,17 +87,22 @@ def test_shadow_parser_excludes_only_seed_from_desired_fallback() -> None:
 def test_vseed_scene_less_point_log_filters_and_uses_newest_sample() -> None:
     rows = [
         {"time": 1000, "rTemp": 2500, "pTemp": 2300, "pHumi": 6600, "pVpd": 120, "rssi": -55},
-        {"time": 1010, "rTemp": 2550, "hTemp": 4162, "pTemp": 2400, "pHumi": -6666, "pVpd": 135, "rssi": -60},
+        {"time": 1010, "rTemp": 2550, "hTemp": 4162, "pTemp": 2400, "pHumi": -6666, "pVpd": 135, "rssi": -60,
+         "seed.dfan": 0},
         {"time": 9999, "rTemp": 9900},
     ]
     assert parse_point_log(rows, now=1020) == {
         "rTemp": 2550, "hTemp": 4162, "pTemp": 2400, "pHumi": None, "pVpd": 135, "rssi": -60,
+        "seed_dfan": 0, "seed_sample_time": 1010,
     }
 
 
 def test_vseed_point_log_never_invents_missing_values() -> None:
-    missing = {"rTemp": None, "hTemp": None, "pTemp": None, "pHumi": None, "pVpd": None, "rssi": None}
-    assert parse_point_log([{"time": 100, "rTemp": -6666, "pHumi": 10100}], now=100) == missing
+    missing = {"rTemp": None, "hTemp": None, "pTemp": None, "pHumi": None, "pVpd": None, "rssi": None,
+               "seed_dfan": None, "seed_sample_time": None}
+    assert parse_point_log([{"time": 100, "rTemp": -6666, "pHumi": 10100, "seed.dfan": 101}], now=100) == {
+        **missing, "seed_sample_time": 100,
+    }
     assert parse_point_log([{"rTemp": 2100}], now=100) == missing
     assert parse_point_log([], now=100) == missing
 
@@ -130,6 +142,34 @@ def test_seed_fan_and_heater_levels_read_reported_actuator_state() -> None:
         assert VivosunSeedHeaterBinarySensorEntity(_coordinator({"heaterLv": level}), "device-1").is_on is on
     assert light.name == "Current Light Intensity"
     assert light.unique_id == "vivosun_growhub_device-1_seed_current_light_intensity"
+
+
+def test_seed_fan_level_follows_newer_point_log_sample_after_reboot() -> None:
+    # Captured power cycle: boot report at 1798313090 repeated dfanLv 51, the point-log sampled 0 and the fan was off.
+    coordinator = _coordinator({"dfanLv": 51})
+    shadow = coordinator.data["shadows"]["device-1"]
+    shadow["seed_fan_reported_at"] = 1798313090
+    fan = VivosunSeedLiveFanSensor(coordinator, "device-1")
+    coordinator.data["sensors"] = {"device-1": {"seed_dfan": 0, "seed_sample_time": 1798313100}}
+    assert fan.native_value == 51  # within the grace period the MQTT report still wins
+    coordinator.data["sensors"]["device-1"]["seed_sample_time"] = 1798313160
+    assert fan.native_value == 0
+    # A short pulse reported over MQTT after the last sample wins until a sample a minute later.
+    shadow["reported_supported"]["seed"]["dfanLv"] = 33
+    shadow["seed_fan_reported_at"] = 1798313170
+    assert fan.native_value == 33
+    coordinator.data["sensors"]["device-1"] = {"seed_dfan": None, "seed_sample_time": 1798313280}
+    assert fan.native_value == 33
+
+
+def test_reported_fan_timestamp_reads_only_reported_dfan_metadata() -> None:
+    accepted = {"state": {"reported": {"seed": {"dfanLv": 51}}, "desired": {"seed": {"dfanLv": 51}}},
+                "metadata": {"reported": {"seed": {"dfanLv": {"timestamp": 1798299911}}}}}
+    assert reported_fan_timestamp(accepted) == 1798299911
+    assert reported_fan_timestamp({"current": accepted}) == 1798299911
+    assert reported_fan_timestamp({"state": {"desired": {"seed": {"dfanLv": 51}}},
+                                   "metadata": {"desired": {"seed": {"dfanLv": {"timestamp": 5}}}}}) is None
+    assert reported_fan_timestamp({"state": {"reported": {"seed": {"heaterLv": 0}}}}) is None
 
 
 @pytest.mark.parametrize("value", [None, -1, 101, True, "33", 33.0])

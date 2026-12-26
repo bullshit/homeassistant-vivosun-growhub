@@ -89,7 +89,7 @@ from .support_capture import (
     SupportCaptureManager,
     summarize_support_capture_payload,
 )
-from .vseed import POINT_LOG_KEYS
+from .vseed import POINT_LOG_KEYS, reported_fan_timestamp
 from .x42 import (
     MISSING,
     PRODUCTS,
@@ -2548,6 +2548,11 @@ class VivosunCoordinator(DataUpdateCoordinator[dict[str, object]]):  # type: ign
                         if topic.endswith("/update/accepted") and isinstance(response_token, str):
                             self._forget_confirmed_receipt(device_id, response_token)
                     self._merge_shadow_state(device_id, parsed_shadow)
+                    if device.device_type == "vseed" and (fan_stamp := reported_fan_timestamp(document)) is not None:
+                        seed_shadow = self._shadow_states.setdefault(device_id, {})
+                        previous_stamp = seed_shadow.get("seed_fan_reported_at")
+                        if type(previous_stamp) is not int or fan_stamp > previous_stamp:
+                            seed_shadow["seed_fan_reported_at"] = fan_stamp
                     if device and device.model_token == MODEL_A22:
                         self._shadow_states.setdefault(device_id, {})["ports"] = {
                             port: deepcopy(raw) for (owner, port), raw in self._a22_reported.items()

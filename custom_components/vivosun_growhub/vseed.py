@@ -6,7 +6,10 @@ import math
 from collections.abc import Mapping
 
 STAGES = ("Standby", "Germination", "Rooting", "Seedling")
-POINT_LOG_KEYS = ("rTemp", "hTemp", "pTemp", "pHumi", "pVpd", "rssi")
+POINT_LOG_KEYS = ("rTemp", "hTemp", "pTemp", "pHumi", "pVpd", "rssi", "seed_dfan", "seed_sample_time")
+# A REST fan sample must be this much newer than the MQTT dfanLv report to override it, so a one-minute sample
+# taken just before a reported change never masks that change.
+FAN_SAMPLE_GRACE_SECONDS = 60
 SETTING_LIMITS: dict[str, tuple[int, int, int]] = {
     "tTemp": (2000, 3200, 10),
     "tHumi": (100, 9900, 100),
@@ -43,7 +46,11 @@ def parse_point_log(rows: list[object], *, now: int) -> dict[str, int | None]:
     values: dict[str, int | None] = dict.fromkeys(POINT_LOG_KEYS)
     if not valid_rows:
         return values
-    latest = max(valid_rows, key=lambda item: item[0])[1]
+    sample_time, latest = max(valid_rows, key=lambda item: item[0])
+    values["seed_sample_time"] = sample_time
+    fan = latest.get("seed.dfan")
+    if type(fan) is int and 0 <= fan <= 100:
+        values["seed_dfan"] = fan
     for key, (minimum, maximum) in _POINT_LOG_RANGES.items():
         raw = latest.get(key)
         if isinstance(raw, bool) or not isinstance(raw, (int, float, str)):
@@ -59,6 +66,41 @@ def parse_point_log(rows: list[object], *, now: int) -> dict[str, int | None]:
     return values
 
 
+def reported_fan_timestamp(document: Mapping[str, object]) -> int | None:
+    """AWS metadata time of a reported seed.dfanLv leaf in a shadow document, if it carries one."""
+    body = document.get("current", document)
+    if not isinstance(body, Mapping):
+        return None
+    state = body.get("state")
+    reported = state.get("reported") if isinstance(state, Mapping) else None
+    seed = reported.get("seed") if isinstance(reported, Mapping) else None
+    if not isinstance(seed, Mapping) or "dfanLv" not in seed:
+        return None
+    leaf: object = body.get("metadata")
+    for key in ("reported", "seed", "dfanLv", "timestamp"):
+        leaf = leaf.get(key) if isinstance(leaf, Mapping) else None
+    return leaf if type(leaf) is int and leaf >= 0 else None
+
+
+def live_fan_level(
+    seed: Mapping[str, object], reported_at: object, sensors: Mapping[str, object],
+) -> int | None:
+    """Fan level from the newer of the MQTT dfanLv report and the REST point-log fan sample.
+
+    Captured after a power cycle: the boot report repeated dfanLv 51 while the point-log sampled 0, the dome
+    humidity rose and the fan was off. MQTT stays authoritative for short runs the one-minute samples miss.
+    """
+    level = seed.get("dfanLv")
+    mqtt = level if type(level) is int and 0 <= level <= 100 else None
+    sample = sensors.get("seed_dfan")
+    stamp = sensors.get("seed_sample_time")
+    if type(sample) is int and type(stamp) is int and (
+        mqtt is None or type(reported_at) is not int or stamp >= reported_at + FAN_SAMPLE_GRACE_SECONDS
+    ):
+        return sample
+    return mqtt
+
+
 def stage_name(state: int) -> str | None:
     """Map confirmed application stage codes without inferring active hardware."""
     return STAGES[state] if type(state) is int and 0 <= state < len(STAGES) else None
@@ -70,6 +112,15 @@ def reported_seed(coordinator: object, device_id: str) -> Mapping[str, object]:
 
     seed = shadow_slice(coordinator, device_id, "reported_supported").get("seed")  # type: ignore[arg-type]
     return seed if isinstance(seed, Mapping) else {}
+
+
+def fan_reported_at(coordinator: object, device_id: str) -> int | None:
+    """AWS time of the last genuine MQTT dfanLv report the coordinator accepted."""
+    data = getattr(coordinator, "data", None)
+    shadows = data.get("shadows") if isinstance(data, Mapping) else None
+    shadow = shadows.get(device_id) if isinstance(shadows, Mapping) else None
+    stamp = shadow.get("seed_fan_reported_at") if isinstance(shadow, Mapping) else None
+    return stamp if type(stamp) is int else None
 
 
 def command(path: tuple[str, ...], value: int) -> dict[str, object]:
